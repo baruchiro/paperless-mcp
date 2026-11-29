@@ -5,6 +5,7 @@ import {
   enhanceMatchingAlgorithm,
   enhanceMatchingAlgorithmArray,
 } from "../api/utils";
+import { CREATE, DESTRUCTIVE, READ_ONLY, UPDATE } from "./utils/annotations";
 import { matchingAlgorithmSchema } from "./utils/matchingAlgorithm";
 import { withErrorHandling } from "./utils/middlewares";
 import { buildQueryString } from "./utils/queryString";
@@ -25,6 +26,7 @@ export function registerDocumentTypeTools(
       name__istartswith: z.string().optional(),
       ordering: z.string().optional(),
     },
+    { ...READ_ONLY, title: "List document types" },
     withErrorHandling(async (args, extra) => {
       if (!api) throw new Error("Please configure API connection first");
       const queryString = buildQueryString(args);
@@ -52,6 +54,7 @@ export function registerDocumentTypeTools(
     "get_document_type",
     "Get a specific document type by ID with full details including matching rules.",
     { id: z.number() },
+    { ...READ_ONLY, title: "Get document type" },
     withErrorHandling(async (args, extra) => {
       if (!api) throw new Error("Please configure API connection first");
       const response = await api.request(`/document_types/${args.id}/`);
@@ -70,6 +73,7 @@ export function registerDocumentTypeTools(
       match: z.string().optional(),
       matching_algorithm: matchingAlgorithmSchema.optional(),
     },
+    { ...CREATE, title: "Create document type" },
     withErrorHandling(async (args, extra) => {
       if (!api) throw new Error("Please configure API connection first");
       const response = await api.createDocumentType(args);
@@ -89,6 +93,7 @@ export function registerDocumentTypeTools(
       match: z.string().optional(),
       matching_algorithm: matchingAlgorithmSchema.optional(),
     },
+    { ...UPDATE, title: "Update document type" },
     withErrorHandling(async (args, extra) => {
       if (!api) throw new Error("Please configure API connection first");
       const { id, ...payloadWithoutId } = args;
@@ -109,6 +114,7 @@ export function registerDocumentTypeTools(
         .boolean()
         .describe("Must be true to confirm this destructive operation"),
     },
+    { ...DESTRUCTIVE, title: "Delete document type" },
     withErrorHandling(async (args, extra) => {
       if (!api) throw new Error("Please configure API connection first");
       if (!args.confirm) {
@@ -152,6 +158,7 @@ export function registerDocumentTypeTools(
         .optional(),
       merge: z.boolean().optional(),
     },
+    { ...DESTRUCTIVE, title: "Bulk edit document types" },
     withErrorHandling(async (args, extra) => {
       if (!api) throw new Error("Please configure API connection first");
       if (args.operation === "delete" && !args.confirm) {

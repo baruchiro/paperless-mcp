@@ -84,6 +84,8 @@ Here are some things you can ask Claude to do:
 
 ## Available Tools
 
+Every tool advertises MCP annotations (`title`, `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`). Clients that gate tool calls on those hints can auto-approve the `list_*`/`get_*`/`query_*` reads and still prompt for writes and deletes. The MCP server only sends requests to the Paperless-NGX instance you configure, so `openWorldHint` is `false` on every tool except `process_mail_account`: a mail run fetches whatever has arrived on the configured mail server, and matching delete or move rules change messages there. Creating or updating a mail rule is marked destructive for the same reason.
+
 ### Document Operations
 
 #### list_documents

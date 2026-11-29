@@ -5,6 +5,7 @@ import {
   enhanceMatchingAlgorithm,
   enhanceMatchingAlgorithmArray,
 } from "../api/utils";
+import { CREATE, DESTRUCTIVE, READ_ONLY, UPDATE } from "./utils/annotations";
 import { matchingAlgorithmSchema } from "./utils/matchingAlgorithm";
 import { withErrorHandling } from "./utils/middlewares";
 import { buildQueryString } from "./utils/queryString";
@@ -22,6 +23,7 @@ export function registerTagTools(server: McpServer, api: PaperlessAPI) {
       name__istartswith: z.string().optional(),
       ordering: z.string().optional(),
     },
+    { ...READ_ONLY, title: "List tags" },
     withErrorHandling(async (args) => {
       if (!api) throw new Error("Please configure API connection first");
       const queryString = buildQueryString(args);
@@ -57,6 +59,7 @@ export function registerTagTools(server: McpServer, api: PaperlessAPI) {
       match: z.string().optional(),
       matching_algorithm: matchingAlgorithmSchema.optional(),
     },
+    { ...CREATE, title: "Create tag" },
     withErrorHandling(async (args, extra) => {
       if (!api) throw new Error("Please configure API connection first");
       const tag = await api.createTag(args);
@@ -85,6 +88,7 @@ export function registerTagTools(server: McpServer, api: PaperlessAPI) {
       match: z.string().optional(),
       matching_algorithm: matchingAlgorithmSchema.optional(),
     },
+    { ...UPDATE, title: "Update tag" },
     withErrorHandling(async (args, extra) => {
       if (!api) throw new Error("Please configure API connection first");
       const tag = await api.updateTag(args.id, args);
@@ -109,6 +113,7 @@ export function registerTagTools(server: McpServer, api: PaperlessAPI) {
         .boolean()
         .describe("Must be true to confirm this destructive operation"),
     },
+    { ...DESTRUCTIVE, title: "Delete tag" },
     withErrorHandling(async (args, extra) => {
       if (!api) throw new Error("Please configure API connection first");
       if (!args.confirm) {
@@ -155,6 +160,7 @@ export function registerTagTools(server: McpServer, api: PaperlessAPI) {
         .optional(),
       merge: z.boolean().optional(),
     },
+    { ...DESTRUCTIVE, title: "Bulk edit tags" },
     withErrorHandling(async (args, extra) => {
       if (!api) throw new Error("Please configure API connection first");
       if (args.operation === "delete" && !args.confirm) {

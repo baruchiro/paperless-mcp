@@ -1,6 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp";
 import { z } from "zod";
 import { PaperlessAPI } from "../api/PaperlessAPI";
+import { READ_ONLY } from "./utils/annotations";
 import { withErrorHandling } from "./utils/middlewares";
 import { buildQueryString } from "./utils/queryString";
 
@@ -24,6 +25,7 @@ export function registerStoragePathTools(server: McpServer, api: PaperlessAPI) {
       path__istartswith: z.string().optional(),
       ordering: z.string().optional(),
     },
+    { ...READ_ONLY, title: "List storage paths" },
     withErrorHandling(async (args) => {
       if (!api) throw new Error("Please configure API connection first");
       const response = await api.getStoragePaths(buildQueryString(args));

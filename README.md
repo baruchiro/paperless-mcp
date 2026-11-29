@@ -84,6 +84,8 @@ Here are some things you can ask Claude to do:
 
 ## Available Tools
 
+Every tool advertises MCP annotations (`title`, `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`). Clients that gate tool calls on those hints can auto-approve the `list_*`/`get_*`/`query_*` reads and still prompt for writes and deletes. `openWorldHint` is `false` throughout: the tools reach only the Paperless-NGX instance you configure.
+
 ### Document Operations
 
 #### list_documents

@@ -1,6 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp";
 import { z } from "zod";
 import { PaperlessAPI } from "../api/PaperlessAPI";
+import { READ_ONLY, UPDATE } from "./utils/annotations";
 import { withErrorHandling } from "./utils/middlewares";
 import { buildQueryString } from "./utils/queryString";
 
@@ -44,6 +45,7 @@ export function registerTaskTools(server: McpServer, api: PaperlessAPI) {
         .optional(),
       type: z.enum(["auto_task", "scheduled_task", "manual_task"]).optional(),
     },
+    { ...READ_ONLY, title: "List tasks" },
     withErrorHandling(async ({ status, ...filters }) => {
       if (!api) throw new Error("Please configure API connection first");
       const getTasks = (statusValue?: string) =>
@@ -67,6 +69,7 @@ export function registerTaskTools(server: McpServer, api: PaperlessAPI) {
     {
       tasks: z.array(z.number().int()).min(1),
     },
+    { ...UPDATE, title: "Acknowledge tasks" },
     withErrorHandling(async ({ tasks }) => {
       if (!api) throw new Error("Please configure API connection first");
       const result = await api.acknowledgeTasks(tasks);

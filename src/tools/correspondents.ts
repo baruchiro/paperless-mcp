@@ -5,6 +5,7 @@ import {
   enhanceMatchingAlgorithm,
   enhanceMatchingAlgorithmArray,
 } from "../api/utils";
+import { CREATE, DESTRUCTIVE, READ_ONLY, UPDATE } from "./utils/annotations";
 import { matchingAlgorithmSchema } from "./utils/matchingAlgorithm";
 import { withErrorHandling } from "./utils/middlewares";
 import { buildQueryString } from "./utils/queryString";
@@ -25,6 +26,7 @@ export function registerCorrespondentTools(
       name__istartswith: z.string().optional(),
       ordering: z.string().optional(),
     },
+    { ...READ_ONLY, title: "List correspondents" },
     withErrorHandling(async (args, extra) => {
       if (!api) throw new Error("Please configure API connection first");
       const queryString = buildQueryString(args);
@@ -50,6 +52,7 @@ export function registerCorrespondentTools(
     "get_correspondent",
     "Get a specific correspondent by ID with full details including matching rules.",
     { id: z.number() },
+    { ...READ_ONLY, title: "Get correspondent" },
     withErrorHandling(async (args, extra) => {
       if (!api) throw new Error("Please configure API connection first");
       const response = await api.getCorrespondent(args.id);
@@ -70,6 +73,7 @@ export function registerCorrespondentTools(
       match: z.string().optional(),
       matching_algorithm: matchingAlgorithmSchema.optional(),
     },
+    { ...CREATE, title: "Create correspondent" },
     withErrorHandling(async (args, extra) => {
       if (!api) throw new Error("Please configure API connection first");
       const response = await api.createCorrespondent(args);
@@ -91,6 +95,7 @@ export function registerCorrespondentTools(
       match: z.string().optional(),
       matching_algorithm: matchingAlgorithmSchema.optional(),
     },
+    { ...UPDATE, title: "Update correspondent" },
     withErrorHandling(async (args, extra) => {
       if (!api) throw new Error("Please configure API connection first");
       const { id, ...data } = args;
@@ -113,6 +118,7 @@ export function registerCorrespondentTools(
         .boolean()
         .describe("Must be true to confirm this destructive operation"),
     },
+    { ...DESTRUCTIVE, title: "Delete correspondent" },
     withErrorHandling(async (args, extra) => {
       if (!api) throw new Error("Please configure API connection first");
       if (!args.confirm) {
@@ -156,6 +162,7 @@ export function registerCorrespondentTools(
         .optional(),
       merge: z.boolean().optional(),
     },
+    { ...DESTRUCTIVE, title: "Bulk edit correspondents" },
     withErrorHandling(async (args, extra) => {
       if (!api) throw new Error("Please configure API connection first");
       if (args.operation === "delete" && !args.confirm) {

@@ -5,6 +5,7 @@ import { constants } from "fs";
 import { basename, isAbsolute } from "path";
 import { convertDocsWithNames } from "../api/documentEnhancer";
 import { PaperlessAPI } from "../api/PaperlessAPI";
+import { CREATE, DESTRUCTIVE, DESTRUCTIVE_NOT_IDEMPOTENT, READ_ONLY } from "./utils/annotations";
 import { arrayNotEmpty } from "./utils/empty";
 import {
   BuildDocumentQueryArgs,
@@ -242,6 +243,7 @@ export function registerDocumentTools(server: McpServer, api: PaperlessAPI) {
           "Must be true when method is 'delete' to confirm destructive operation"
         ),
     },
+    { ...DESTRUCTIVE_NOT_IDEMPOTENT, title: "Bulk edit documents" },
     withErrorHandling(async (args, extra) => {
       if (!api) throw new Error("Please configure API connection first");
       if (args.method === "delete" && !args.confirm) {
@@ -360,6 +362,7 @@ export function registerDocumentTools(server: McpServer, api: PaperlessAPI) {
     "post_document",
     "Upload a new document to Paperless-NGX with optional metadata like title, correspondent, document type, tags, and custom fields. Provide either 'file' (base64-encoded content) or 'file_path' (absolute path to a file on the server's filesystem). Using file_path avoids base64 encoding overhead for large files. SECURITY: When using file_path, set PAPERLESS_MCP_UPLOAD_PATHS environment variable to restrict uploads to specific directories (colon-separated paths).",
     postDocumentBaseSchema.shape,
+    { ...CREATE, title: "Upload document" },
     withErrorHandling(async (args, extra) => {
       if (!api) throw new Error("Please configure API connection first");
 
@@ -433,6 +436,7 @@ export function registerDocumentTools(server: McpServer, api: PaperlessAPI) {
     "list_documents",
     "List and filter documents with pagination and common Paperless filters such as title search, correspondent, document type, tag, storage path, creation date, archive serial number, and simple custom field filters. Use 'query_documents' for full-text query, structured custom field conditions, or advanced documented /api/documents/ query parameters. IMPORTANT: For queries like 'the last 3 contributions' or when searching by tag, correspondent, document type, or storage path, first use the relevant lookup tool to find the correct ID. Note: Document content is excluded from results by default. Use 'get_document_content' when you need the document text.",
     LIST_DOCUMENTS_ARGS_SHAPE,
+    { ...READ_ONLY, title: "List documents" },
     withErrorHandling(async (args, extra) => {
       if (!api) throw new Error("Please configure API connection first");
       return executeDocumentQuery(api, args);
@@ -443,6 +447,7 @@ export function registerDocumentTools(server: McpServer, api: PaperlessAPI) {
     "query_documents",
     "Query documents using the full-text query engine plus structured Paperless filters. Use this for complex filtering, custom field conditions, or any documented /api/documents/ query parameters that are not exposed as first-class arguments. Prefer the dedicated top-level arguments where available. custom_field_query supports [field_name_or_id, operator, value] leaves or ['AND'|'OR', [clause1, clause2]] groups. Note: Document content is excluded from results by default. Use 'get_document_content' when you need the document text.",
     QUERY_DOCUMENTS_ARGS_SHAPE,
+    { ...READ_ONLY, title: "Query documents" },
     withErrorHandling(async (args, extra) => {
       if (!api) throw new Error("Please configure API connection first");
       return executeDocumentQuery(api, args);
@@ -455,6 +460,7 @@ export function registerDocumentTools(server: McpServer, api: PaperlessAPI) {
     {
       id: z.number(),
     },
+    { ...READ_ONLY, title: "Get document" },
     withErrorHandling(async (args, extra) => {
       if (!api) throw new Error("Please configure API connection first");
       const doc = await api.getDocument(args.id);
@@ -468,6 +474,7 @@ export function registerDocumentTools(server: McpServer, api: PaperlessAPI) {
     {
       id: z.number(),
     },
+    { ...READ_ONLY, title: "Get document content" },
     withErrorHandling(async (args, extra) => {
       if (!api) throw new Error("Please configure API connection first");
       const doc = await api.getDocument(args.id);
@@ -490,6 +497,7 @@ export function registerDocumentTools(server: McpServer, api: PaperlessAPI) {
     "search_documents",
     "Deprecated compatibility wrapper for full-text document search. Use 'query_documents' with the 'query' argument for new integrations. Note: Document content is excluded from results by default. Use 'get_document_content' to retrieve content when needed.",
     SEARCH_DOCUMENTS_ARGS_SHAPE,
+    { ...READ_ONLY, title: "Search documents" },
     withErrorHandling(async (args, extra) => {
       if (!api) throw new Error("Please configure API connection first");
       return executeDocumentQuery(api, args);
@@ -503,6 +511,7 @@ export function registerDocumentTools(server: McpServer, api: PaperlessAPI) {
       id: z.number().int().positive(),
       original: z.boolean().optional(),
     },
+    { ...READ_ONLY, title: "Download document" },
     withErrorHandling(async (args, extra) => {
       if (!api) throw new Error("Please configure API connection first");
       const uri = buildDocumentResourceUri(args.id, {
@@ -535,6 +544,7 @@ export function registerDocumentTools(server: McpServer, api: PaperlessAPI) {
     {
       id: z.number().int().positive(),
     },
+    { ...READ_ONLY, title: "Get document thumbnail" },
     withErrorHandling(async (args, extra) => {
       if (!api) throw new Error("Please configure API connection first");
       const uri = buildThumbnailResourceUri(args.id);
@@ -628,6 +638,7 @@ export function registerDocumentTools(server: McpServer, api: PaperlessAPI) {
           "Custom field values for the document. ⚠️ REPLACES the document's entire custom-field set — any field not included here will be CLEARED. To update or add a single field without losing the others, first call get_document to read the existing custom_fields, then pass the full merged array. To add/set fields additively without fetching, use bulk_edit_documents with method 'modify_custom_fields' instead."
         ),
     },
+    { ...DESTRUCTIVE, title: "Update document" },
     withErrorHandling(async (args, extra) => {
       if (!api) throw new Error("Please configure API connection first");
       const { id, ...updateData } = args;

@@ -53,6 +53,36 @@ test("every tool advertises annotation hints a client can gate on", async () => 
       .map((tool) => tool.name)
       .sort();
     assert.deepEqual(understated, []);
+
+    // Classifications the name prefixes above do not catch.
+    const hints = (name: string) => {
+      const tool = tools.find((t) => t.name === name);
+      assert.ok(tool, `tool ${name} not advertised`);
+      const { readOnlyHint, destructiveHint, idempotentHint, openWorldHint } =
+        tool.annotations ?? {};
+      return { readOnlyHint, destructiveHint, idempotentHint, openWorldHint };
+    };
+    const destructive = { readOnlyHint: false, destructiveHint: true };
+    assert.deepEqual(hints("update_document"), {
+      ...destructive,
+      idempotentHint: true,
+      openWorldHint: false,
+    });
+    assert.deepEqual(hints("update_mail_rule"), {
+      ...destructive,
+      idempotentHint: true,
+      openWorldHint: false,
+    });
+    assert.deepEqual(hints("create_mail_rule"), {
+      ...destructive,
+      idempotentHint: false,
+      openWorldHint: false,
+    });
+    assert.deepEqual(hints("process_mail_account"), {
+      ...destructive,
+      idempotentHint: false,
+      openWorldHint: true,
+    });
   } finally {
     await client.close();
     await server.close();

@@ -1,5 +1,13 @@
 # @baruchiro/paperless-mcp
 
+## 2.3.1
+
+### Patch Changes
+
+- a6b4832: Resolve document metadata names through API-owned pagination, stopping when referenced IDs are found or a bounded lookup limit is reached and retaining known names if later pages fail.
+- fd70f80: Describe bulk document deletion as moving documents to trash on Paperless-ngx 2.10 and later, with restoration limited by server retention policy and automatic or manual permanent removal, while older versions permanently delete them. Keep confirmation required in all versions.
+- 163e0af: Allow tag, correspondent and document type PATCH updates without supplying a name.
+
 ## 2.3.0
 
 ### Minor Changes

@@ -202,6 +202,29 @@ search_documents({
 })
 ```
 
+#### search_passages
+Search documents full-text and return bounded text passages around each hit instead of whole documents.
+
+The window is anchored on the server's own highlighted phrase, falling back to the longest matching query term, then to the document head — so the returned passage contains the actual hit even when the search index matched a word variant the stored text does not contain verbatim. Use it to locate and skim evidence across a corpus without flooding the client's context.
+
+Parameters:
+- query: Full-text query (same syntax as `query_documents`)
+- window (optional): Characters per passage, 200–4000. Default 800
+- max_passages (optional): Maximum passages to return, 1–5. Default 5
+- correspondent, document_type, tag, storage_path, created__date__gte, created__date__lte, ordering, archive_serial_number, custom_field_query, paperless_filters (optional): the same document filters `query_documents` accepts
+
+Each result carries `id`, `title`, `score`, `highlights`, `passage`, `offset`, `content_length`, and `content_available`.
+
+```typescript
+search_passages({
+  query: "insurance",
+  window: 300,
+  max_passages: 5
+})
+```
+
+**`content_length`** is also reported on `get_document`, `list_documents`, and `query_documents` results — it is the length of the text the enhancer strips, so a caller can plan a read without fetching content. Where content was never fetched (for example a `fields` filter that omits `content`), the field is absent rather than `0`, and `search_passages` refuses such a filter outright: a length of zero is a claim about an empty document, and not-fetched has to remain distinguishable from empty.
+
 #### download_document
 Download a document file by ID.
 

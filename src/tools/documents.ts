@@ -4,15 +4,23 @@ import { readFile, access, stat, realpath } from "fs/promises";
 import { constants } from "fs";
 import { basename, isAbsolute } from "path";
 import { convertDocsWithNames } from "../api/documentEnhancer";
+import {
+  DEFAULT_MAX_PASSAGES,
+  DEFAULT_PASSAGE_WINDOW,
+  buildSearchPassage,
+  extractSearchTerms,
+} from "./passages";
 import { PaperlessAPI } from "../api/PaperlessAPI";
 import { CREATE, DESTRUCTIVE, DESTRUCTIVE_NOT_IDEMPOTENT, READ_ONLY } from "./utils/annotations";
 import { arrayNotEmpty } from "./utils/empty";
 import {
   BuildDocumentQueryArgs,
+  DOCUMENT_QUERY_BASE_ARGS_SHAPE,
   buildDocumentQueryString,
   LIST_DOCUMENTS_ARGS_SHAPE,
   QUERY_DOCUMENTS_ARGS_SHAPE,
   SEARCH_DOCUMENTS_ARGS_SHAPE,
+  paperlessFiltersSchema,
 } from "./utils/documentQuery";
 import { withErrorHandling } from "./utils/middlewares";
 import { validateCustomFields } from "./utils/monetary";
@@ -146,6 +154,23 @@ async function executeDocumentQuery(
   const docsResponse = await api.getDocuments(buildDocumentQueryString(args));
   return convertDocsWithNames(docsResponse, api);
 }
+
+/**
+ * Filter arguments accepted by `search_passages`.
+ *
+ * The base document-query shape minus `search`: this tool's full-text input is
+ * `query`, and exposing both would invite a caller to set one, see no effect,
+ * and conclude the tool is broken. Derived rather than hand-copied so the two
+ * tools cannot drift -- the same failure this codebase already hit once when a
+ * copied union went stale.
+ */
+const { search: _search, ...PASSAGE_FILTER_ARGS_SHAPE } = {
+  ...DOCUMENT_QUERY_BASE_ARGS_SHAPE,
+  // `custom_field_query` lives on QUERY_DOCUMENTS_ARGS_SHAPE, not on the base
+  // shape, so deriving from the base alone silently dropped it and a caller
+  // could not use the same structured filter here that query_documents accepts.
+  custom_field_query: QUERY_DOCUMENTS_ARGS_SHAPE.custom_field_query,
+};
 
 export function registerDocumentTools(server: McpServer, api: PaperlessAPI) {
   server.tool(
@@ -451,6 +476,124 @@ export function registerDocumentTools(server: McpServer, api: PaperlessAPI) {
     withErrorHandling(async (args, extra) => {
       if (!api) throw new Error("Please configure API connection first");
       return executeDocumentQuery(api, args);
+    })
+  );
+
+  server.tool(
+    "search_passages",
+    "Search documents full-text and return bounded text passages around each hit instead of whole documents. The window is anchored on the server's own highlighted phrase (falling back to the LONGEST matching query term, then the document head), so the returned passage contains the actual hit even when stemming matched a word variant. Returns document id, title, score, offset, content_length, and the highlighted snippet. Use this to locate and skim evidence across many documents without flooding context. Raise max_passages or narrow the query to see more hits; use get_document with a returned id for full metadata.",
+    {
+      query: z
+        .string()
+        .min(1)
+        .describe("Full-text query (same syntax as query_documents)."),
+      window: z
+        .number()
+        .int()
+        .min(200)
+        .max(4000)
+        .optional()
+        .describe("Characters per passage (default 800)."),
+      max_passages: z
+        .number()
+        .int()
+        .min(1)
+        // Capped at five because that is the contract issue #158 states: "max 5
+        // passages". Allowing 20 here would make the tool quietly disagree with
+        // the spec a caller read before asking for it.
+        .max(5)
+        .optional()
+        .describe("Maximum passages to return (default 5, maximum 5)."),
+      ...PASSAGE_FILTER_ARGS_SHAPE,
+      paperless_filters: paperlessFiltersSchema
+        .optional()
+        .describe(
+          "Additional documented /api/documents/ Paperless filters. Keys must match Paperless query parameter names exactly."
+        ),
+    },
+    { ...READ_ONLY, title: "Search passages" },
+    withErrorHandling(async (args, extra) => {
+      if (!api) throw new Error("Please configure API connection first");
+      const terms = extractSearchTerms(args.query);
+      const window = args.window ?? DEFAULT_PASSAGE_WINDOW;
+      const maxPassages = args.max_passages ?? DEFAULT_MAX_PASSAGES;
+      const {
+        window: _window,
+        max_passages: _maxPassages,
+        ...searchArgs
+      } = args;
+      const { query: _rawQuery, ...filterArgs } = searchArgs;
+      // `fields` restricts which fields Paperless returns, and three of them are
+      // not optional for this tool:
+      //
+      //   content -> without it there is nothing to window, and every passage
+      //              comes back with content_available false;
+      //   id      -> without it the caller cannot feed the passage back into
+      //              get_document or get_document_content;
+      //   title   -> without it the caller cannot tell two passages apart.
+      //
+      // `id` and `title` fail SILENTLY, which is why they are checked here rather
+      // than left to the type system: the passage builder declares them non-optional
+      // (`id: number`, `title: string`), so a Paperless response that omits them
+      // yields `{ id: undefined, title: undefined }` and JSON.stringify drops the
+      // keys entirely. The caller then receives a passage with no identity at all
+      // and no error to explain it.
+      //
+      // `fields` also arrives in two shapes -- paperlessFiltersSchema accepts a
+      // scalar or an array for every filter key, and a scalar may itself be a
+      // comma-separated list. Normalizing before the check closes the gap where
+      // `fields: "id,title"` skipped an array-only guard and reached Paperless
+      // without content. Absent `fields` means "return everything" and stays valid.
+      const rawFields = filterArgs.paperless_filters?.["fields"];
+      if (rawFields !== undefined) {
+        const requestedFields = (Array.isArray(rawFields) ? rawFields : [rawFields])
+          .flatMap((value) => String(value).split(","))
+          .map((field) => field.trim())
+          .filter((field) => field.length > 0);
+        const missing = ["content", "id", "title"].filter(
+          (required) => !requestedFields.includes(required)
+        );
+        if (missing.length > 0) {
+          throw new Error(
+            `search_passages requires ${missing.join(", ")} in paperless_filters.fields: ` +
+              "without 'content' there is no text to window, and without 'id' and 'title' " +
+              "a passage cannot be identified or read back. Omit 'fields' to receive everything."
+          );
+        }
+      }
+      // Each hit arrives WITH its full stored content, so cap the fetch at the
+      // number of passages actually returned -- but ONLY when the caller has not
+      // already asked for a page size. Injecting a first-class page_size beside
+      // paperless_filters.page_size makes buildDocumentQueryString throw
+      // "Duplicate filter 'page_size'" before any request is made, so a caller
+      // who passed only the filter form would get an error about a value they
+      // never set twice.
+      const explicitPageSize =
+        args.page_size ?? (args.paperless_filters && args.paperless_filters["page_size"]);
+      const docsResponse = await api.getDocuments(
+        buildDocumentQueryString({
+          ...filterArgs,
+          query: args.query,
+          ...(explicitPageSize === undefined ? { page_size: maxPassages } : {}),
+        })
+      );
+      const passages = (docsResponse.results || [])
+        .slice(0, maxPassages)
+        .map((doc) =>
+          buildSearchPassage(doc, terms, window, doc.__search_hit__)
+        );
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({
+              query: args.query,
+              total_hits: docsResponse.count,
+              passages,
+            }),
+          },
+        ],
+      };
     })
   );
 

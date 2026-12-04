@@ -110,7 +110,7 @@ export const paperlessFilterValueSchema = z.union([
 
 export const paperlessFiltersSchema = z.record(z.string(), paperlessFilterValueSchema);
 
-const DOCUMENT_QUERY_BASE_ARGS_SHAPE = {
+export const DOCUMENT_QUERY_BASE_ARGS_SHAPE = {
   page: z.number().optional(),
   page_size: z.number().optional(),
   search: z.string().optional(),

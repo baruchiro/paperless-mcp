@@ -1,0 +1,187 @@
+import { Document, SearchHit } from "../api/types";
+import { indexOfIgnoreCase, matchSpanIgnoreCase } from "./utils/caseFolding";
+
+/** Default passage size for search_passages. */
+export const DEFAULT_PASSAGE_WINDOW = 800;
+
+/** Default maximum number of passages returned by search_passages. */
+export const DEFAULT_MAX_PASSAGES = 5;
+
+/**
+ * Builds one bounded passage of document content centered on the actual hit.
+ *
+ * The window is cut from the stored content server-side; the full text never
+ * crosses this boundary un-sliced. Anchoring prefers the server's own
+ * highlighted phrase — the only anchor that survives whoosh stemming, since
+ * the index may match word variants the stored text does not contain
+ * verbatim — then falls back to the LONGEST matching verbatim term, and
+ * finally to the head of the document rather than returning nothing.
+ */
+export function buildSearchPassage(
+  doc: Pick<Document, "id" | "title" | "content">,
+  terms: string[],
+  window: number,
+  searchHit?: Pick<SearchHit, "score" | "highlights">
+): {
+  id: number;
+  title: string;
+  score?: number;
+  highlights?: string;
+  passage: string;
+  offset: number;
+  content_length: number;
+  content_available: boolean;
+} {
+  // `content` is `string | null` in the Paperless types and is ABSENT whenever
+  // a caller passes paperless_filters.fields without `content`. Coercing that to
+  // "" reports an empty passage with content_length 0, which reads as a genuinely
+  // empty document. The distinction is carried out as `content_available: false`
+  // so a caller can tell "no text" from "text not fetched".
+  const contentAvailable = typeof doc.content === "string";
+  const full = contentAvailable ? (doc.content as string) : "";
+  // Anchor priority: (1) the server's own highlighted phrase, (2) the first
+  // verbatim term occurrence, (3) the document head. The highlight is the
+  // only anchor that survives whoosh stemming — the search index may match
+  // word variants the stored text does not contain verbatim, and the first
+  // query term can occur anywhere in the document, so anchoring on either
+  // risks cutting a window that does not contain the actual hit.
+  // Every position below comes from `matchSpanIgnoreCase`, which folds through
+  // `utils/caseFolding` and translates the match back onto `full` — so `center`
+  // is always an offset into the ORIGINAL string, never into a folded copy.
+  // Plain `toLowerCase()` cannot serve here: it is a case MAPPING, not a case
+  // fold, and it is not length-preserving, so an offset computed in the lowered
+  // copy drifts past the real match.
+  let center = -1;
+  let anchorLength = 0;
+  if (searchHit?.highlights) {
+    // Prefer the WHOLE decoded highlight when the stored text contains it
+    // verbatim. The window has to be wide enough for the phrase a caller sees
+    // quoted in the highlights field, and that phrase is the unit -- not one
+    // word out of it. The fragment list below stays as the fallback for a
+    // stemmed match that appears in no verbatim form at all.
+    const whole = decodeHighlightText(searchHit.highlights);
+    if (whole.length >= 4) {
+      const span = matchSpanIgnoreCase(full, whole);
+      if (span) {
+        center = span.start;
+        anchorLength = span.end - span.start;
+      }
+    }
+    if (center < 0) {
+      for (const phrase of extractHighlightPhrases(searchHit.highlights)) {
+        const span = matchSpanIgnoreCase(full, phrase);
+        if (span) {
+          center = span.start;
+          anchorLength = span.end - span.start;
+          break;
+        }
+      }
+    }
+  }
+  if (center < 0) {
+    // The FALLBACK walks terms LONGEST-FIRST. Walking query order anchored
+    // "the practice of a wrathful deity with a lion head" on "the" at character
+    // 3 whenever the server's highlight did not resolve -- the window then had
+    // nothing to do with what the caller searched for. Length is the cheap
+    // correct proxy for the most distinctive term.
+    // Length is the cheap correct proxy for the most distinctive term.
+    for (const term of [...terms].sort((a, b) => b.length - a.length)) {
+      const span = matchSpanIgnoreCase(full, term);
+      if (span) {
+        center = span.start;
+        anchorLength = span.end - span.start;
+        break;
+      }
+    }
+  }
+  const resolved = center < 0 ? 0 : center;
+  // Centre the window on the anchor, but keep the anchor inside it. An anchor
+  // that FITS in `window` is placed wholly within the requested width by moving
+  // the start, not by growing the result -- the old start+window slice with a
+  // right-widening produced 250 chars for window=200 whenever the anchor sat
+  // near the right edge of the naive centring.
+  let start = Math.max(0, resolved - Math.floor((window - Math.min(anchorLength, window)) / 2));
+  start = Math.max(0, Math.min(start, resolved));
+  start = Math.max(0, Math.min(start, full.length - Math.min(window, full.length)));
+  // The end is widened only when doing so is required to CONTAIN the phrase it
+  // is anchoring on. A window that stops one character short of the match it was
+  // centred for is the containment defect this builder exists to avoid, and with
+  // an anchor longer than the requested window the plain start-plus-window slice
+  // produces precisely that,
+  // while the returned highlights field still quotes the full phrase. The two
+  // the returned `highlights` field still quotes the full phrase.
+  const anchorEnd = resolved + anchorLength;
+  // An anchor longer than the window cannot fit; it is returned whole, which is
+  // the deliberate overflow documented above. Anything that fits must not grow
+  // the window past what the caller asked for.
+  const end = Math.max(start + window, Math.min(anchorEnd, start + Math.max(window, anchorLength)));
+  const passage = full.slice(start, end);
+  return {
+    id: doc.id,
+    title: doc.title,
+    ...(searchHit ? { score: searchHit.score, highlights: searchHit.highlights } : {}),
+    passage,
+    offset: start,
+    content_length: full.length,
+    content_available: contentAvailable,
+  };
+}
+
+/**
+ * Extracts candidate anchor phrases from the server's highlight HTML: markup
+ * stripped, HTML entities decoded, whitespace collapsed. Phrases shorter than
+ * four characters cannot anchor a window reliably and are skipped so stray
+ * short matches never drag the window to a wrong position.
+ */
+export function decodeHighlightText(highlights: string): string {
+  const text = highlights
+    .replace(/<[^>]*>/g, " ")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
+    // fromCodePoint, not fromCharCode: the latter takes UTF-16 code UNITS, so
+    // any astral-plane reference (above U+FFFF -- emoji, most rare CJK) decodes
+    // to nothing at all. Verified: &#x1F600; returned "" under fromCharCode.
+    .replace(/&#[xX]([0-9a-fA-F]+);/g, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&apos;/g, String.fromCharCode(39))
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/\s+/g, " ")
+    .trim();
+  return text;
+}
+
+export function extractHighlightPhrases(highlights: string): string[] {
+  const text = decodeHighlightText(highlights);
+  if (!text) return [];
+  // Prefer the longest surrounding run of substantial words: the hit phrase,
+  // not a lone term that can match anywhere.
+  const words = text.split(" ");
+  const phrases: string[] = [];
+  let current: string[] = [];
+  for (const word of words) {
+    if (word.length >= 4) {
+      current.push(word);
+    } else if (current.length) {
+      phrases.push(current.join(" "));
+      current = [];
+    }
+  }
+  if (current.length) phrases.push(current.join(" "));
+  return phrases.filter((phrase) => phrase.length >= 4).sort((a, b) => b.length - a.length);
+}
+
+/**
+ * Splits a full-text query into lowercase search terms for passage location.
+ * Extracts letter/number runs (Unicode-aware, so accented and non-Latin terms
+ * survive intact) so operators and quoting from the query syntax do not
+ * pollute the verbatim lookup.
+ */
+export function extractSearchTerms(query: string): string[] {
+  const terms = query
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}\p{M}_]+/u)
+    .filter((term) => term.length > 0);
+  return terms;
+}

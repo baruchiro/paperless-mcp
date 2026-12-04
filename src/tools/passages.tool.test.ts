@@ -230,4 +230,91 @@ describe("search_passages", () => {
       assert.ok(result.isError, "expected the window validation error");
     });
   });
+
+  test("caps max_passages at five, the contract issue #158 states", async () => {
+    const hit = createDocument({
+      content: `${"a".repeat(300)} target ${"a".repeat(300)}`,
+      __search_hit__: { score: 1, highlights: "", note_highlights: "", rank: 1 },
+    });
+    const { api } = createSearchApi(hit);
+    await withDocumentClient(api, async (client) => {
+      const result = (await client.callTool({
+        name: "search_passages",
+        arguments: { query: "target", max_passages: 20 },
+      })) as CallToolResult;
+      assert.ok(
+        result.isError,
+        "max_passages=20 was accepted; the spec says max 5 and the schema must refuse anything above it"
+      );
+    });
+  });
+
+  test("does not inject a page_size that collides with paperless_filters.page_size", async () => {
+    // Passing page_size only through paperless_filters used to get a first-class
+    // page_size injected beside it, and buildDocumentQueryString threw
+    // "Duplicate filter 'page_size'" before any request was made.
+    const hit = createDocument({
+      content: `${"b".repeat(300)} target ${"b".repeat(300)}`,
+      __search_hit__: { score: 1, highlights: "", note_highlights: "", rank: 1 },
+    });
+    const { api, getDocumentsQueries } = createSearchApi(hit);
+    await withDocumentClient(api, async (client) => {
+      const result = (await client.callTool({
+        name: "search_passages",
+        arguments: { query: "target", paperless_filters: { page_size: 2 } },
+      })) as CallToolResult;
+      assert.ok(
+        !result.isError,
+        "passing page_size through paperless_filters alone must not error: " +
+          parseToolText(result)?.error
+      );
+      assert.equal(getDocumentsQueries.length, 1, "the request should have gone out");
+      assert.match(getDocumentsQueries[0], /page_size=2/);
+    });
+  });
+
+  test("rejects a fields filter that omits content instead of returning empty passages", async () => {
+    const hit = createDocument({
+      content: `${"c".repeat(300)} target ${"c".repeat(300)}`,
+      __search_hit__: { score: 1, highlights: "", note_highlights: "", rank: 1 },
+    });
+    const { api } = createSearchApi(hit);
+    await withDocumentClient(api, async (client) => {
+      const result = (await client.callTool({
+        name: "search_passages",
+        arguments: { query: "target", paperless_filters: { fields: ["id", "title"] } },
+      })) as CallToolResult;
+      assert.ok(
+        result.isError,
+        "a fields filter without content silently yields empty passages; it must be refused"
+      );
+      const text = JSON.stringify(parseToolText(result));
+      assert.match(
+        text,
+        /content/,
+        "the error should name the missing field so the caller can fix it: " + text
+      );
+    });
+  });
+
+  test("accepts a structured custom_field_query like query_documents does", async () => {
+    const hit = createDocument({
+      content: `${"d".repeat(300)} target ${"d".repeat(300)}`,
+      __search_hit__: { score: 1, highlights: "", note_highlights: "", rank: 1 },
+    });
+    const { api, getDocumentsQueries } = createSearchApi(hit);
+    await withDocumentClient(api, async (client) => {
+      const result = (await client.callTool({
+        name: "search_passages",
+        // The schema is customFieldQuerySchema -- a structured ARRAY, not the
+        // JSON string that query_documents ALSO accepts alongside it.
+        arguments: { query: "target", custom_field_query: ["Status", "exact", "Paid"] },
+      })) as CallToolResult;
+      assert.ok(
+        !result.isError,
+        "custom_field_query was not accepted: " + parseToolText(result)?.error
+      );
+      assert.equal(getDocumentsQueries.length, 1);
+    });
+  });
 });

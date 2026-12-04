@@ -522,32 +522,54 @@ test("the window's right edge stops at the end of the match, not at the needle's
 
   assertPassageIsSelfConsistent(result, full, "composed token, decomposed needle");
 
-  // The passage must contain the token, and the character immediately after the
-  // token must be the filler -- never a fragment of the match itself.
+  // THE ASSERTION THAT BITES. An anchor whose width is overstated by one shifts
+  // the centring floor by one, so the token sits one character to the LEFT of
+  // where its real width puts it. Containment alone cannot see that -- the token
+  // is in the passage either way. The observable is the token's offset WITHIN
+  // the passage, which must equal floor((window - realWidth) / 2).
+  //
+  // Measured before the fix: 95, where the true width requires 96. The first
+  // version of this test asserted only the character after the token and passed
+  // under the mutation -- a false green, because that character is filler under
+  // both the correct and the wrong centring.
   const tokenAt = result.passage.indexOf(token);
   assert.ok(tokenAt >= 0, "the window did not contain the token");
-  const after = result.passage[tokenAt + token.length];
-  assert.notEqual(
-    after,
-    undefined,
-    "the window ends exactly at the token; it must be widened to the requested size"
+  const expectedOffset = Math.floor((200 - token.length) / 2);
+  assert.equal(
+    tokenAt,
+    expectedOffset,
+    `token sits at ${tokenAt} in the passage; its real width (${token.length}) centres it at ${expectedOffset}`
   );
-  assert.equal(after, "y", "the window over-ran the match into the following text");
 });
 
-test("a match ending mid-expansion yields a non-empty span", () => {
-  // The end is derived from the last ORIGINAL code point the match touched. A
-  // naive `originalIndex[at + foldedNeedle.length]` would read the index of the
-  // code unit AFTER the match, which for a match ending on the first of two
-  // folded units is the same original position -- reporting a zero-length span
-  // and collapsing the window to the bare start.
-  const token = "\u0130";
+test("an anchor longer than the window is not over-returned by the length delta", () => {
+  // THE CASE WITH TEETH. When the anchor exceeds the window the slice is
+  // widened to contain it, and the widening is driven by anchorLength. Measuring
+  // that from needle.length instead of the matched span over-returns by exactly
+  // the difference between the two.
+  //
+  // Measured: a token of 100x U+0130 (100 code units) searched as 100x
+  // decomposed "i\u0307" (200 code units) against a 100-char window. The
+  // correct result is 100 chars; the needle-length form returned 200 -- double
+  // the requested window, on the very contract that exists to bound a caller's
+  // context.
+  const token = "\u0130".repeat(100);
+  const needle = "i\u0307".repeat(100);
+  assert.ok(
+    needle.length === token.length * 2,
+    "fixture is worthless unless the decomposed form is exactly twice as long"
+  );
+
   const full = "x".repeat(300) + token + "y".repeat(300);
+  const result = buildSearchPassage(doc(full), [needle], 100);
 
-  const result = buildSearchPassage(doc(full), ["i"], 200);
-
-  assertPassageIsSelfConsistent(result, full, "single-character expansion");
-  assert.ok(result.passage.includes(token), "the window missed a matching code point");
+  assertPassageIsSelfConsistent(result, full, "anchor wider than the window");
+  assert.ok(result.passage.includes(token), "the over-wide anchor was truncated");
+  assert.ok(
+    result.passage.length <= token.length + 2,
+    `returned ${result.passage.length} chars for a ${token.length}-char anchor in a 100-char window; ` +
+      "the length delta leaked into the slice"
+  );
 });
 
 test("centres the window on the first verbatim term occurrence when no highlight resolves", () => {

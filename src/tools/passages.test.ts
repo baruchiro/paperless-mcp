@@ -365,3 +365,82 @@ test("an astral-plane highlight anchors the window on the real character", () =>
     "the window did not cover the phrase: the astral reference never decoded, so the anchor missed"
   );
 });
+
+// ---------------------------------------------------------------------------
+// Findings from an automated review of this branch, each verified against real
+// behaviour before being accepted. Every one is a claim the tool made that it
+// could not honour.
+// ---------------------------------------------------------------------------
+
+test("an absent content field is reported as unavailable, not as empty text", () => {
+  // Paperless omits `content` when paperless_filters.fields excludes it. The
+  // old builder coerced null to "" and returned content_length 0, which reads
+  // as a genuinely empty document -- and the caller had no way to tell.
+  const result = buildSearchPassage({ id: 7, title: "unfetched" } as any, ["target"], 200);
+  assert.equal(result.content_available, false, "absent content must be flagged");
+  assert.equal(result.content_length, 0);
+  assert.equal(result.passage, "");
+});
+
+test("fetched content is reported as available", () => {
+  const result = buildSearchPassage(doc("a target here"), ["target"], 200);
+  assert.equal(result.content_available, true);
+  assert.equal(result.content_length, "a target here".length);
+});
+
+test("offsets survive characters whose lowercase form changes length", () => {
+  // "\u0130" lowercases to TWO code points, so a position found in the lowered
+  // copy overshoots the real match. Measured before the fix: with 300 of them
+  // before the term, the offset came back 501 instead of ~201 and the returned
+  // passage did not contain "target" at all.
+  const prefix = "\u0130".repeat(300);
+  assert.ok(
+    prefix.toLowerCase().length !== prefix.length,
+    "fixture is worthless if this character lowercases to the same length"
+  );
+  const full = prefix + " target " + "z".repeat(300);
+
+  const result = buildSearchPassage(doc(full), ["target"], 200);
+
+  assertPassageIsSelfConsistent(result, full, "lowercase-length change");
+  assert.ok(
+    result.passage.includes("target"),
+    "the window missed the term: the offset was computed in the lowered copy, which is longer"
+  );
+});
+
+test("a fitting anchor does not push the passage past the requested window", () => {
+  // A 150-char phrase fits inside window=200. Centring naively at 1000 and then
+  // widening right to contain it returned 250 chars -- a caller who asked for
+  // 200 got 200 plus however much overflow the anchor needed.
+  const phrase = "p".repeat(150);
+  const full = "x".repeat(1000) + phrase + "y".repeat(500);
+
+  const result = buildSearchPassage(doc(full), ["pppp"], 200, {
+    score: 1,
+    highlights: "<em>" + phrase + "</em>",
+  });
+
+  assert.ok(
+    result.passage.length <= 200,
+    "requested 200, got " + result.passage.length + "; a fitting anchor must be moved into the window, not grow it"
+  );
+  assert.ok(result.passage.includes(phrase), "the overflow was removed by dropping the anchor");
+  assertPassageIsSelfConsistent(result, full, "fitting anchor");
+});
+
+test("an anchor longer than the window is still returned whole", () => {
+  // The deliberate exception: a phrase that cannot fit must not be truncated,
+  // because the highlights field quotes it in full and a passage that stops
+  // mid-phrase is the containment defect this builder exists to prevent.
+  const phrase = "q".repeat(400);
+  const full = "x".repeat(200) + phrase + "y".repeat(200);
+
+  const result = buildSearchPassage(doc(full), ["qqqq"], 200, {
+    score: 1,
+    highlights: "<em>" + phrase + "</em>",
+  });
+
+  assert.ok(result.passage.includes(phrase), "an over-long anchor was truncated");
+  assert.ok(result.passage.length > 200, "this case is expected to exceed the window");
+});

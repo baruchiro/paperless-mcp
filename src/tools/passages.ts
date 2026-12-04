@@ -16,6 +16,36 @@ export const DEFAULT_MAX_PASSAGES = 5;
  * verbatim — then falls back to the LONGEST matching verbatim term, and
  * finally to the head of the document rather than returning nothing.
  */
+/**
+ * Case-insensitive search that returns a position valid in the ORIGINAL string.
+ *
+ * `haystack.toLowerCase().indexOf(needle.toLowerCase())` is the obvious form and
+ * it is wrong: lowercasing is not length-preserving ("\u0130" becomes two code
+ * points; other characters shrink), so the returned index can point past the
+ * real match and the built window then misses the term entirely. Scanning the
+ * original with `localeCompare`'s cheap sibling -- a per-character case fold of
+ * equal length -- keeps the offset honest.
+ */
+function indexOfIgnoreCase(haystack: string, needle: string): number {
+  if (!needle) return -1;
+  const h = haystack.length;
+  const n = needle.length;
+  if (n > h) return -1;
+  const first = needle.charAt(0);
+  for (let i = 0; i <= h - n; i++) {
+    if (haystack.charAt(i).toLowerCase() !== first.toLowerCase()) continue;
+    let matched = true;
+    for (let j = 1; j < n; j++) {
+      if (haystack.charAt(i + j).toLowerCase() !== needle.charAt(j).toLowerCase()) {
+        matched = false;
+        break;
+      }
+    }
+    if (matched) return i;
+  }
+  return -1;
+}
+
 export function buildSearchPassage(
   doc: Pick<Document, "id" | "title" | "content">,
   terms: string[],
@@ -29,14 +59,27 @@ export function buildSearchPassage(
   passage: string;
   offset: number;
   content_length: number;
+  content_available: boolean;
 } {
-  const full = doc.content ?? "";
+  // `content` is `string | null` in the Paperless types and is ABSENT whenever
+  // a caller passes paperless_filters.fields without `content`. Coercing that to
+  // "" reports an empty passage with content_length 0, which reads as a genuinely
+  // empty document. The distinction is carried out as `content_available: false`
+  // so a caller can tell "no text" from "text not fetched".
+  const contentAvailable = typeof doc.content === "string";
+  const full = contentAvailable ? (doc.content as string) : "";
   // Anchor priority: (1) the server's own highlighted phrase, (2) the first
   // verbatim term occurrence, (3) the document head. The highlight is the
   // only anchor that survives whoosh stemming — the search index may match
   // word variants the stored text does not contain verbatim, and the first
   // query term can occur anywhere in the document, so anchoring on either
   // risks cutting a window that does not contain the actual hit.
+  // Offsets must index the ORIGINAL string. `toLowerCase()` is not
+  // length-preserving -- "\u0130".toLowerCase() is two code points -- so a
+  // position found in the lowered copy can point past the real match: with 300
+  // \u0130 before the term, the lowered copy is 300 chars longer and the
+  // returned window missed the term entirely. The lowered copy is still built,
+  // but only to DECIDE what to look for; every indexOf runs on `full`.
   const lowerFull = full.toLowerCase();
   let center = -1;
   let anchorLength = 0;
@@ -48,7 +91,7 @@ export function buildSearchPassage(
     // stemmed match that appears in no verbatim form at all.
     const whole = decodeHighlightText(searchHit.highlights);
     if (whole.length >= 4) {
-      const idx = lowerFull.indexOf(whole.toLowerCase());
+      const idx = indexOfIgnoreCase(full, whole);
       if (idx >= 0) {
         center = idx;
         anchorLength = whole.length;
@@ -56,7 +99,7 @@ export function buildSearchPassage(
     }
     if (center < 0) {
       for (const phrase of extractHighlightPhrases(searchHit.highlights)) {
-        const idx = lowerFull.indexOf(phrase.toLowerCase());
+        const idx = indexOfIgnoreCase(full, phrase);
         if (idx >= 0) {
           center = idx;
           anchorLength = phrase.length;
@@ -74,7 +117,7 @@ export function buildSearchPassage(
     // a window belongs while the README described them as mirror images.
     // Length is the cheap correct proxy for the most distinctive term.
     for (const term of [...terms].sort((a, b) => b.length - a.length)) {
-      const idx = lowerFull.indexOf(term.toLowerCase());
+      const idx = indexOfIgnoreCase(full, term);
       if (idx >= 0) {
         center = idx;
         anchorLength = term.length;
@@ -83,7 +126,14 @@ export function buildSearchPassage(
     }
   }
   const resolved = center < 0 ? 0 : center;
-  const start = Math.max(0, resolved - Math.floor(window / 2));
+  // Centre the window on the anchor, but keep the anchor inside it. An anchor
+  // that FITS in `window` is placed wholly within the requested width by moving
+  // the start, not by growing the result -- the old start+window slice with a
+  // right-widening produced 250 chars for window=200 whenever the anchor sat
+  // near the right edge of the naive centring.
+  let start = Math.max(0, resolved - Math.floor((window - Math.min(anchorLength, window)) / 2));
+  start = Math.max(0, Math.min(start, resolved));
+  start = Math.max(0, Math.min(start, full.length - Math.min(window, full.length)));
   // The end is widened only when doing so is required to CONTAIN the phrase it
   // is anchoring on, exactly as buildPassage in search.ts does. A window that
   // stops one character short of the match it was centred for is the containment
@@ -93,7 +143,11 @@ export function buildSearchPassage(
   // functions are documented as mirror images, so the widening has to exist in
   // both or the mirror lies.
   const anchorEnd = resolved + anchorLength;
-  const passage = full.slice(start, Math.max(start + window, anchorEnd));
+  // An anchor longer than the window cannot fit; it is returned whole, which is
+  // the deliberate overflow documented above. Anything that fits must not grow
+  // the window past what the caller asked for.
+  const end = Math.max(start + window, Math.min(anchorEnd, start + Math.max(window, anchorLength)));
+  const passage = full.slice(start, end);
   return {
     id: doc.id,
     title: doc.title,
@@ -101,6 +155,7 @@ export function buildSearchPassage(
     passage,
     offset: start,
     content_length: full.length,
+    content_available: contentAvailable,
   };
 }
 

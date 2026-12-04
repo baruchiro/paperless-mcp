@@ -164,8 +164,13 @@ async function executeDocumentQuery(
  * tools cannot drift -- the same failure this codebase already hit once when a
  * copied union went stale.
  */
-const { search: _search, ...PASSAGE_FILTER_ARGS_SHAPE } =
-  DOCUMENT_QUERY_BASE_ARGS_SHAPE;
+const { search: _search, ...PASSAGE_FILTER_ARGS_SHAPE } = {
+  ...DOCUMENT_QUERY_BASE_ARGS_SHAPE,
+  // `custom_field_query` lives on QUERY_DOCUMENTS_ARGS_SHAPE, not on the base
+  // shape, so deriving from the base alone silently dropped it and a caller
+  // could not use the same structured filter here that query_documents accepts.
+  custom_field_query: QUERY_DOCUMENTS_ARGS_SHAPE.custom_field_query,
+};
 
 export function registerDocumentTools(server: McpServer, api: PaperlessAPI) {
   server.tool(
@@ -493,9 +498,12 @@ export function registerDocumentTools(server: McpServer, api: PaperlessAPI) {
         .number()
         .int()
         .min(1)
-        .max(20)
+        // Capped at five because that is the contract issue #158 states: "max 5
+        // passages". Allowing 20 here would make the tool quietly disagree with
+        // the spec a caller read before asking for it.
+        .max(5)
         .optional()
-        .describe("Maximum passages to return (default 5)."),
+        .describe("Maximum passages to return (default 5, maximum 5)."),
       ...PASSAGE_FILTER_ARGS_SHAPE,
       paperless_filters: paperlessFiltersSchema
         .optional()
@@ -515,13 +523,31 @@ export function registerDocumentTools(server: McpServer, api: PaperlessAPI) {
         ...searchArgs
       } = args;
       const { query: _rawQuery, ...filterArgs } = searchArgs;
+      // `fields` restricts which fields Paperless returns. Without `content`
+      // there is nothing to window, and every passage would come back empty with
+      // content_length 0 -- indistinguishable from a genuinely empty document.
+      // Reject the request instead: a caller asking for passages while excluding
+      // the text is asking for something the tool cannot do.
+      const requestedFields = filterArgs.paperless_filters?.["fields"];
+      if (Array.isArray(requestedFields) && !requestedFields.includes("content")) {
+        throw new Error(
+          "search_passages requires document content: paperless_filters.fields must include 'content'. Omit 'fields' to receive passages."
+        );
+      }
       // Each hit arrives WITH its full stored content, so cap the fetch at the
-      // number of passages actually returned unless page_size was explicit.
+      // number of passages actually returned -- but ONLY when the caller has not
+      // already asked for a page size. Injecting a first-class page_size beside
+      // paperless_filters.page_size makes buildDocumentQueryString throw
+      // "Duplicate filter 'page_size'" before any request is made, so a caller
+      // who passed only the filter form would get an error about a value they
+      // never set twice.
+      const explicitPageSize =
+        args.page_size ?? (args.paperless_filters && args.paperless_filters["page_size"]);
       const docsResponse = await api.getDocuments(
         buildDocumentQueryString({
           ...filterArgs,
           query: args.query,
-          page_size: args.page_size ?? maxPassages,
+          ...(explicitPageSize === undefined ? { page_size: maxPassages } : {}),
         })
       );
       const passages = (docsResponse.results || [])

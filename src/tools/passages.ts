@@ -1,4 +1,5 @@
 import { Document, SearchHit } from "../api/types";
+import { indexOfIgnoreCase, matchSpanIgnoreCase } from "./utils/caseFolding";
 
 /** Default passage size for search_passages. */
 export const DEFAULT_PASSAGE_WINDOW = 800;
@@ -16,91 +17,6 @@ export const DEFAULT_MAX_PASSAGES = 5;
  * verbatim — then falls back to the LONGEST matching verbatim term, and
  * finally to the head of the document rather than returning nothing.
  */
-/**
- * Case-insensitive search that returns a position valid in the ORIGINAL string.
- *
- * Two traps, and the obvious implementations each fall into one:
- *
- * 1. `haystack.toLowerCase().indexOf(needle.toLowerCase())` returns an index into
- *    the LOWERED string. Lowercasing is not length-preserving -- "\u0130" (I with
- *    dot) folds to two code points -- so that index points past the real match
- *    whenever an expanding character precedes it.
- *
- * 2. Folding one character at a time and comparing keeps the search on the
- *    original string but loses EXPANSIONS: a query for "\u0130stanbul" folds to
- *    "i\u0307stanbul", whose first folded character is "i\u0307" -- so a
- *    per-character comparison against "\u0130STANBUL" (single folded char
- *    "i\u0307") never matches, and the window falls back to the document head.
- *    Measured: that turned a hit at offset 1000 into offset 0.
- *
- * The fix is to fold the WHOLE string, keeping an index map from every folded
- * code unit back to the original code unit that produced it. Search in the
- * folded string, then translate the winning position back through the map. Both
- * directions are exact: expansions map several folded units to one original
- * position, contractions map one to one, and the returned offset always indexes
- * the original string the caller will slice.
- */
-function foldWithIndexMap(original: string): { folded: string; originalIndex: number[] } {
-  const pieces: string[] = [];
-  const originalIndex: number[] = [];
-  for (let i = 0; i < original.length; ) {
-    const cp = original.codePointAt(i);
-    if (cp === undefined) break;
-    const ch = String.fromCodePoint(cp);
-    const folded = ch.toLowerCase();
-    for (let k = 0; k < folded.length; k++) originalIndex.push(i);
-    pieces.push(folded);
-    i += ch.length;
-  }
-  return { folded: pieces.join(""), originalIndex };
-}
-
-function indexOfIgnoreCase(haystack: string, needle: string): number {
-  if (!needle) return -1;
-  const { folded, originalIndex } = foldWithIndexMap(haystack);
-  const foldedNeedle = foldWithIndexMap(needle).folded;
-  const at = folded.indexOf(foldedNeedle);
-  if (at < 0) return -1;
-  // The map is built per folded code unit, so `at` is a valid subscript. Guard
-  // anyway: a future fold that returns "" for some character would shorten the
-  // map without shortening `folded`.
-  const mapped = originalIndex[at];
-  return mapped === undefined ? -1 : mapped;
-}
-
-/**
- * Case-insensitive search that returns the ORIGINAL span the match occupies.
- *
- * `indexOfIgnoreCase` answers "where does it start"; the window arithmetic needs
- * "where does it start AND end". Those differ whenever the needle and the stored
- * text spell the same word in different forms: a needle of "i\u0307stanbul"
- * (decomposed) is 9 code units, while the stored "\u0130STANBUL" is 8. Anchoring
- * on needle.length therefore overstates the match by one and slides the right
- * edge of the window past the token it exists to contain -- measured: the slice
- * came back "\u0130STANBUL " with a trailing space that is not part of the hit.
- *
- * The end is taken from the last ORIGINAL code point the match touched, not from
- * the code unit after it, because a match can end mid-expansion: a needle of "i"
- * against a stored "\u0130" matches the first of two folded units, and stopping
- * at the following unit's original index would report a zero-length span.
- */
-function matchSpanIgnoreCase(
-  haystack: string,
-  needle: string
-): { start: number; end: number } | null {
-  if (!needle) return null;
-  const { folded, originalIndex } = foldWithIndexMap(haystack);
-  const foldedNeedle = foldWithIndexMap(needle).folded;
-  const at = folded.indexOf(foldedNeedle);
-  if (at < 0) return null;
-  const start = originalIndex[at];
-  const lastOriginal = originalIndex[at + foldedNeedle.length - 1];
-  if (start === undefined || lastOriginal === undefined) return null;
-  const codePoint = haystack.codePointAt(lastOriginal);
-  const width = codePoint === undefined ? 1 : String.fromCodePoint(codePoint).length;
-  return { start, end: Math.min(lastOriginal + width, haystack.length) };
-}
-
 export function buildSearchPassage(
   doc: Pick<Document, "id" | "title" | "content">,
   terms: string[],

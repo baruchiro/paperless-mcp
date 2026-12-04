@@ -9,7 +9,6 @@ import {
   DEFAULT_PASSAGE_WINDOW,
   buildSearchPassage,
   extractSearchTerms,
-  runDocumentSearch,
 } from "./passages";
 import { PaperlessAPI } from "../api/PaperlessAPI";
 import { CREATE, DESTRUCTIVE, DESTRUCTIVE_NOT_IDEMPOTENT, READ_ONLY } from "./utils/annotations";
@@ -477,7 +476,7 @@ export function registerDocumentTools(server: McpServer, api: PaperlessAPI) {
 
   server.tool(
     "search_passages",
-    "Search documents full-text and return bounded text passages around each hit instead of whole documents. The window is anchored on the server's own highlighted phrase (falling back to the LONGEST matching query term, then the document head), so the returned passage contains the actual hit even when stemming matched a word variant. Queries that the server rejects with an HTTP 400 are retried once with a defensively rewritten query (apostrophes and stray quotes removed); such responses carry query_sanitized: true. Returns document id, title, score, offset, content_length, and the highlighted snippet. Use this to locate and skim evidence across many documents without flooding context; page further with get_document_content.",
+    "Search documents full-text and return bounded text passages around each hit instead of whole documents. The window is anchored on the server's own highlighted phrase (falling back to the LONGEST matching query term, then the document head), so the returned passage contains the actual hit even when stemming matched a word variant. Returns document id, title, score, offset, content_length, and the highlighted snippet. Use this to locate and skim evidence across many documents without flooding context; page further with get_document_content.",
     {
       query: z
         .string()
@@ -510,18 +509,20 @@ export function registerDocumentTools(server: McpServer, api: PaperlessAPI) {
       const terms = extractSearchTerms(args.query);
       const window = args.window ?? DEFAULT_PASSAGE_WINDOW;
       const maxPassages = args.max_passages ?? DEFAULT_MAX_PASSAGES;
-      // window / max_passages are tool-only knobs; everything else in args is
-      // a valid query_documents parameter, so the same builder runs both.
-      const { window: _window, max_passages: _maxPassages, ...searchArgs } =
-        args;
+      const {
+        window: _window,
+        max_passages: _maxPassages,
+        ...searchArgs
+      } = args;
       const { query: _rawQuery, ...filterArgs } = searchArgs;
       // Each hit arrives WITH its full stored content, so cap the fetch at the
       // number of passages actually returned unless page_size was explicit.
-      // The server default page size would fetch ~25 documents to return 5.
-      const { response: docsResponse, querySanitized } = await runDocumentSearch(
-        api,
-        args.query,
-        { ...filterArgs, page_size: args.page_size ?? maxPassages }
+      const docsResponse = await api.getDocuments(
+        buildDocumentQueryString({
+          ...filterArgs,
+          query: args.query,
+          page_size: args.page_size ?? maxPassages,
+        })
       );
       const passages = (docsResponse.results || [])
         .slice(0, maxPassages)
@@ -535,7 +536,6 @@ export function registerDocumentTools(server: McpServer, api: PaperlessAPI) {
             text: JSON.stringify({
               query: args.query,
               total_hits: docsResponse.count,
-              ...(querySanitized ? { query_sanitized: true } : {}),
               passages,
             }),
           },

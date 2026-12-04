@@ -1,22 +1,10 @@
-import { Document, DocumentsResponse, SearchHit } from "../api/types";
-import { PaperlessAPI } from "../api/PaperlessAPI";
-import { BuildDocumentQueryArgs, buildDocumentQueryString } from "./utils/documentQuery";
-
-/**
- * Passage extraction and full-text search execution for `search_passages`.
- *
- * This module exists so the bounded-passage machinery can be read, tested and
- * reviewed on its own. `documents.ts` imports from here and registers the
- * tool; nothing in this file touches the server object, so every function is
- * a pure transformation over document text plus one thin search wrapper.
- */
+import { Document, SearchHit } from "../api/types";
 
 /** Default passage size for search_passages. */
 export const DEFAULT_PASSAGE_WINDOW = 800;
 
 /** Default maximum number of passages returned by search_passages. */
 export const DEFAULT_MAX_PASSAGES = 5;
-
 
 /**
  * Builds one bounded passage of document content centered on the actual hit.
@@ -170,71 +158,4 @@ export function extractSearchTerms(query: string): string[] {
     .split(/[^\p{L}\p{N}\p{M}_]+/u)
     .filter((term) => term.length > 0);
   return terms;
-}
-
-/**
- * Defensive rewrite for django-watson full-text queries: strips apostrophes
- * (a known server-side 400 trigger) and rebalances double quotes. Returns
- * null when the rewrite leaves nothing searchable (caller should not retry).
- *
- * Django-ORM filter values are never rewritten -- only the full-text query
- * string, which is the one the server rejects opaquely.
- */
-export function sanitizeFullTextQuery(query: string): string | null {
-  let cleaned = query.replace(/[\u2018\u2019']/g, "");
-  const quotes = (cleaned.match(/"/g) || []).length;
-  if (quotes % 2 === 1) {
-    cleaned = cleaned.replace(/"/g, " ");
-  }
-  cleaned = cleaned.replace(/\s+/g, " ").trim();
-  // A rewrite that leaves only operators/punctuation is not searchable.
-  if (!/[\p{L}\p{N}]/u.test(cleaned)) return null;
-  return cleaned;
-}
-
-export interface SanitizedSearch {
-  response: DocumentsResponse;
-  querySanitized: boolean;
-}
-
-/**
- * Executes a full-text search with one sanitized retry.
- *
- * django-watson rejects some syntactically valid queries with an opaque HTTP
- * 400. On a 400 the query is defensively rewritten and attempted once more;
- * a persistent failure rethrows with the attempted queries attached so the
- * caller can see what was tried instead of guessing at the server's mood.
- */
-export async function runDocumentSearch(
-  api: PaperlessAPI,
-  query: string,
-  queryParams: BuildDocumentQueryArgs = {}
-): Promise<SanitizedSearch> {
-  const attempt = (q: string) =>
-    api.getDocuments(buildDocumentQueryString({ ...queryParams, query: q }));
-  try {
-    return { response: await attempt(query), querySanitized: false };
-  } catch (error) {
-    const status = (error as { response?: { status?: number } })?.response
-      ?.status;
-    if (status !== 400) throw error;
-    const sanitized = sanitizeFullTextQuery(query);
-    if (sanitized === null || sanitized === query) {
-      throw enrichSearchError(error, [query]);
-    }
-    try {
-      return { response: await attempt(sanitized), querySanitized: true };
-    } catch (retryError) {
-      throw enrichSearchError(retryError, [query, sanitized]);
-    }
-  }
-}
-
-function enrichSearchError(error: unknown, queries: string[]): Error {
-  const base = error instanceof Error ? error.message : String(error);
-  return new Error(
-    `${base}. Paperless full-text search rejected these queries: ${queries
-      .map((q) => JSON.stringify(q))
-      .join(", ")}. Try removing quotes or apostrophes, or use query_documents with tag/correspondent filters instead.`
-  );
 }

@@ -57,6 +57,63 @@ test("convertDocsWithNames keeps responses small when source has large `all` arr
   assert.ok(!("content" in parsed.results[0]));
 });
 
+// ---------------------------------------------------------------------------
+// content_length -- the field this branch adds, and the claim it makes.
+//
+// The claim is narrow and easy to get wrong in BOTH directions, so both are
+// pinned here:
+//
+//   * a response that CARRIED content reports its real length, regardless of
+//     which endpoint produced it. Paperless returns content on list and query
+//     responses too, so "only get_document carries the field" is false --
+//     measured against a live 2,952-document corpus, a list response returned
+//     content of 106,833 characters.
+//   * a response that did NOT carry content omits the field entirely. Reporting
+//     0 would claim an empty document, and a caller would act on it.
+// ---------------------------------------------------------------------------
+
+test("content_length reports the real length on a list-shaped response", async () => {
+  const content = "x".repeat(1234);
+  const docsResponse: DocumentsResponse = {
+    count: 1,
+    next: null,
+    previous: null,
+    all: [1],
+    results: [createDocument({ id: 1, title: "Listed", content })],
+  };
+
+  const result = await convertDocsWithNames(docsResponse, createPaperlessApiMock());
+  const parsed = JSON.parse(getTextContent(result));
+  const doc0 = parsed.results[0];
+
+  assert.equal(doc0.content_length, content.length);
+  // The text itself is still stripped -- content_length is the substitute.
+  assert.ok(!("content" in doc0), "the enhancer must still strip content");
+  assert.equal(typeof doc0.content_length, "number");
+});
+
+test("content_length is ABSENT, not zero, when the response carried no content", async () => {
+  // This is the `paperless_filters.fields` case: Paperless is asked for a
+  // field subset that excludes content, so the response has no text to measure.
+  const docsResponse: DocumentsResponse = {
+    count: 1,
+    next: null,
+    previous: null,
+    all: [1],
+    results: [createDocument({ id: 1, title: "Unfetched", content: undefined })],
+  };
+
+  const result = await convertDocsWithNames(docsResponse, createPaperlessApiMock());
+  const parsed = JSON.parse(getTextContent(result));
+  const doc0 = parsed.results[0];
+
+  assert.ok(
+    !("content_length" in doc0),
+    "an unfetched document must omit content_length rather than reporting 0: " +
+      JSON.stringify(doc0)
+  );
+});
+
 test("convertDocsWithNames returns paginated JSON for empty multi-document results", async () => {
   const docsResponse: DocumentsResponse = {
     count: 0,

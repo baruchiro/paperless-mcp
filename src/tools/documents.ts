@@ -523,16 +523,43 @@ export function registerDocumentTools(server: McpServer, api: PaperlessAPI) {
         ...searchArgs
       } = args;
       const { query: _rawQuery, ...filterArgs } = searchArgs;
-      // `fields` restricts which fields Paperless returns. Without `content`
-      // there is nothing to window, and every passage would come back empty with
-      // content_length 0 -- indistinguishable from a genuinely empty document.
-      // Reject the request instead: a caller asking for passages while excluding
-      // the text is asking for something the tool cannot do.
-      const requestedFields = filterArgs.paperless_filters?.["fields"];
-      if (Array.isArray(requestedFields) && !requestedFields.includes("content")) {
-        throw new Error(
-          "search_passages requires document content: paperless_filters.fields must include 'content'. Omit 'fields' to receive passages."
+      // `fields` restricts which fields Paperless returns, and three of them are
+      // not optional for this tool:
+      //
+      //   content -> without it there is nothing to window, and every passage
+      //              comes back with content_available false;
+      //   id      -> without it the caller cannot feed the passage back into
+      //              get_document or get_document_content;
+      //   title   -> without it the caller cannot tell two passages apart.
+      //
+      // `id` and `title` fail SILENTLY, which is why they are checked here rather
+      // than left to the type system: the passage builder declares them non-optional
+      // (`id: number`, `title: string`), so a Paperless response that omits them
+      // yields `{ id: undefined, title: undefined }` and JSON.stringify drops the
+      // keys entirely. The caller then receives a passage with no identity at all
+      // and no error to explain it.
+      //
+      // `fields` also arrives in two shapes -- paperlessFiltersSchema accepts a
+      // scalar or an array for every filter key, and a scalar may itself be a
+      // comma-separated list. Normalizing before the check closes the gap where
+      // `fields: "id,title"` skipped an array-only guard and reached Paperless
+      // without content. Absent `fields` means "return everything" and stays valid.
+      const rawFields = filterArgs.paperless_filters?.["fields"];
+      if (rawFields !== undefined) {
+        const requestedFields = (Array.isArray(rawFields) ? rawFields : [rawFields])
+          .flatMap((value) => String(value).split(","))
+          .map((field) => field.trim())
+          .filter((field) => field.length > 0);
+        const missing = ["content", "id", "title"].filter(
+          (required) => !requestedFields.includes(required)
         );
+        if (missing.length > 0) {
+          throw new Error(
+            `search_passages requires ${missing.join(", ")} in paperless_filters.fields: ` +
+              "without 'content' there is no text to window, and without 'id' and 'title' " +
+              "a passage cannot be identified or read back. Omit 'fields' to receive everything."
+          );
+        }
       }
       // Each hit arrives WITH its full stored content, so cap the fetch at the
       // number of passages actually returned -- but ONLY when the caller has not

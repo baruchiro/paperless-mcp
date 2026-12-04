@@ -21,10 +21,16 @@ export interface EnhancedDocument
   /**
    * Length of the document's stored text, in characters.
    *
-   * Present only when the response carried content and the enhancer stripped
-   * it -- i.e. `get_document`. List and query responses never fetch content,
-   * so they omit this field rather than reporting 0, which would be a lie a
-   * caller could act on. Absent means "not fetched", never "empty".
+   * Present exactly when the response carried a `content` string, which the
+   * enhancer then strips. That is not specific to `get_document`: Paperless
+   * returns `content` on list and query responses too, so those carry the field
+   * as well. What decides it is the RESPONSE, not the endpoint -- and when a
+   * caller narrows the fetch with `paperless_filters.fields` to exclude
+   * `content`, the field is absent rather than 0.
+   *
+   * Absent therefore means "this response did not carry the text", never
+   * "the document is empty". Reporting 0 instead would be a claim a caller
+   * could act on and be wrong about.
    */
   content_length?: number;
 }
@@ -112,10 +118,12 @@ async function enhanceDocumentsArray(
       const { content, ...docWithoutContent } = doc;
       // Content is deliberately excluded (the whole point of the enhancer),
       // but its size is metadata callers need to plan bounded reads, so it
-      // survives the strip as content_length. The detail endpoint includes
-      // content, so it always carries the field; list responses omit content
-      // entirely and therefore omit content_length too, rather than claiming
-      // a length of zero for a document that was simply not fetched.
+      // survives the strip as content_length. The condition is whether THIS
+      // response carried `content`, not which endpoint produced it: Paperless
+      // returns content on list and query responses as well as on detail, so
+      // those carry the field too. A caller who excluded `content` with
+      // `paperless_filters.fields` gets no field at all -- which is the honest
+      // answer, since 0 would claim an empty document.
       const contentLength =
         typeof content === "string" ? content.length : undefined;
       return contentLength === undefined

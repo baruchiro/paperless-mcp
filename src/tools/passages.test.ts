@@ -409,6 +409,55 @@ test("offsets survive characters whose lowercase form changes length", () => {
   );
 });
 
+test("a query whose own first character expands still finds the hit", () => {
+  // The other half of the same Unicode hazard, and the one a per-character fold
+  // reintroduces.
+  //
+  // "\u0130stanbul".toLowerCase() is "i\u0307stanbul" -- the FIRST character
+  // becomes two code points. A matcher that compares one folded character at a
+  // time therefore never matches a stored "\u0130STANBUL", whose first folded
+  // character is the single "i" plus a combining dot taken as one unit. The
+  // window then falls back to the document head.
+  //
+  // Measured on this branch before the newline: the whole-string lookup the
+  // base branch ships found this hit at offset 1000; the per-character fold
+  // introduced here returned offset 0 and a passage that did not contain the
+  // term at all. Both directions are pinned -- this test and the
+  // length-changing-prefix test above -- because fixing either one alone
+  // reintroduces the other.
+  const term = "\u0130stanbul";
+  const prefix = "x".repeat(1000);
+  const full = prefix + "\u0130STANBUL" + " tail ".padEnd(300, "y");
+
+  assert.ok(
+    term.toLowerCase().length !== term.length,
+    "fixture is worthless if this term lowercases to the same length"
+  );
+
+  const result = buildSearchPassage(doc(full), [term], 200);
+
+  // `offset` is where the PASSAGE starts, not where the term starts -- a hit at
+  // 1000 is centred, so the window legitimately opens near 900. What the fix
+  // guarantees is that the offset indexes the ORIGINAL string (so the slice is
+  // coherent) and that the window actually contains the hit. Before the fix the
+  // passage was the document HEAD, which satisfies neither.
+  assertPassageIsSelfConsistent(result, full, "expansion-initial term");
+  assert.ok(
+    result.passage.includes("\u0130STANBUL"),
+    "the window missed an expansion-initial term; it fell back to the document head. " +
+      "offset=" +
+      result.offset +
+      " passage starts: " +
+      JSON.stringify(result.passage.slice(0, 40))
+  );
+  // The hit must be at a plausible position for a centred window, NOT at the
+  // document head -- that was the exact failure this pins.
+  assert.ok(
+    result.offset > 500,
+    "the window opened at the document head instead of around the hit: offset=" + result.offset
+  );
+});
+
 test("a fitting anchor does not push the passage past the requested window", () => {
   // A 150-char phrase fits inside window=200. Centring naively at 1000 and then
   // widening right to contain it returned 250 chars -- a caller who asked for

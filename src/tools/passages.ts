@@ -19,31 +19,53 @@ export const DEFAULT_MAX_PASSAGES = 5;
 /**
  * Case-insensitive search that returns a position valid in the ORIGINAL string.
  *
- * `haystack.toLowerCase().indexOf(needle.toLowerCase())` is the obvious form and
- * it is wrong: lowercasing is not length-preserving ("\u0130" becomes two code
- * points; other characters shrink), so the returned index can point past the
- * real match and the built window then misses the term entirely. Scanning the
- * original with `localeCompare`'s cheap sibling -- a per-character case fold of
- * equal length -- keeps the offset honest.
+ * Two traps, and the obvious implementations each fall into one:
+ *
+ * 1. `haystack.toLowerCase().indexOf(needle.toLowerCase())` returns an index into
+ *    the LOWERED string. Lowercasing is not length-preserving -- "\u0130" (I with
+ *    dot) folds to two code points -- so that index points past the real match
+ *    whenever an expanding character precedes it.
+ *
+ * 2. Folding one character at a time and comparing keeps the search on the
+ *    original string but loses EXPANSIONS: a query for "\u0130stanbul" folds to
+ *    "i\u0307stanbul", whose first folded character is "i\u0307" -- so a
+ *    per-character comparison against "\u0130STANBUL" (single folded char
+ *    "i\u0307") never matches, and the window falls back to the document head.
+ *    Measured: that turned a hit at offset 1000 into offset 0.
+ *
+ * The fix is to fold the WHOLE string, keeping an index map from every folded
+ * code unit back to the original code unit that produced it. Search in the
+ * folded string, then translate the winning position back through the map. Both
+ * directions are exact: expansions map several folded units to one original
+ * position, contractions map one to one, and the returned offset always indexes
+ * the original string the caller will slice.
  */
+function foldWithIndexMap(original: string): { folded: string; originalIndex: number[] } {
+  const pieces: string[] = [];
+  const originalIndex: number[] = [];
+  for (let i = 0; i < original.length; ) {
+    const cp = original.codePointAt(i);
+    if (cp === undefined) break;
+    const ch = String.fromCodePoint(cp);
+    const folded = ch.toLowerCase();
+    for (let k = 0; k < folded.length; k++) originalIndex.push(i);
+    pieces.push(folded);
+    i += ch.length;
+  }
+  return { folded: pieces.join(""), originalIndex };
+}
+
 function indexOfIgnoreCase(haystack: string, needle: string): number {
   if (!needle) return -1;
-  const h = haystack.length;
-  const n = needle.length;
-  if (n > h) return -1;
-  const first = needle.charAt(0);
-  for (let i = 0; i <= h - n; i++) {
-    if (haystack.charAt(i).toLowerCase() !== first.toLowerCase()) continue;
-    let matched = true;
-    for (let j = 1; j < n; j++) {
-      if (haystack.charAt(i + j).toLowerCase() !== needle.charAt(j).toLowerCase()) {
-        matched = false;
-        break;
-      }
-    }
-    if (matched) return i;
-  }
-  return -1;
+  const { folded, originalIndex } = foldWithIndexMap(haystack);
+  const foldedNeedle = foldWithIndexMap(needle).folded;
+  const at = folded.indexOf(foldedNeedle);
+  if (at < 0) return -1;
+  // The map is built per folded code unit, so `at` is a valid subscript. Guard
+  // anyway: a future fold that returns "" for some character would shorten the
+  // map without shortening `folded`.
+  const mapped = originalIndex[at];
+  return mapped === undefined ? -1 : mapped;
 }
 
 export function buildSearchPassage(

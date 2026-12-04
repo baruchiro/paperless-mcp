@@ -325,4 +325,104 @@ describe("search_passages", () => {
       );
     });
   });
+
+  // ---------------------------------------------------------------------------
+  // `fields` filtering -- three findings from the second review round, all at
+  // the guard that decides which Paperless fields this tool may ask for.
+  //
+  // The contract is narrow on purpose: a passage needs `content` to window,
+  // `id` to be read back, and `title` to be distinguishable. A selection that
+  // omits any of them produces either empty text or a passage with no identity,
+  // and neither surfaces as an error.
+  // ---------------------------------------------------------------------------
+
+  test("rejects a SCALAR fields filter that omits content", async () => {
+    // paperlessFiltersSchema accepts a scalar for any filter key, and a scalar
+    // may itself be a comma-separated list. An array-only guard therefore let
+    // `fields: "id,title"` straight through to Paperless, which then returned no
+    // content and produced passages that were empty with content_available false.
+    const hit = createDocument({
+      content: `${"h".repeat(300)} target ${"h".repeat(300)}`,
+      __search_hit__: { score: 1, highlights: "", note_highlights: "", rank: 1 },
+    });
+    const { api, getDocumentsQueries } = createSearchApi(hit);
+    await withDocumentClient(api, async (client) => {
+      const result = (await client.callTool({
+        name: "search_passages",
+        arguments: { query: "target", paperless_filters: { fields: "id,title" } },
+      })) as CallToolResult;
+      assert.ok(
+        result.isError,
+        "a scalar fields filter without content reaches Paperless and yields empty passages; it must be refused"
+      );
+      const text = JSON.stringify(parseToolText(result));
+      assert.match(text, /content/, "the error must name content: " + text);
+      // A refused request must not have been issued at all.
+      assert.equal(
+        getDocumentsQueries.length,
+        0,
+        "the request must be rejected before it is sent: " + getDocumentsQueries[0]
+      );
+    });
+  });
+
+  test("rejects a fields filter that includes content but omits id and title", async () => {
+    // `fields: ["content"]` passed the old guard because it contained "content".
+    // The builder then produced { id: undefined, title: undefined }, and
+    // JSON.stringify dropped both keys -- the caller received a passage it could
+    // neither identify nor feed back into get_document, with no error to say so.
+    const hit = createDocument({
+      content: `${"i".repeat(300)} target ${"i".repeat(300)}`,
+      __search_hit__: { score: 1, highlights: "", note_highlights: "", rank: 1 },
+    });
+    const { api, getDocumentsQueries } = createSearchApi(hit);
+    await withDocumentClient(api, async (client) => {
+      const result = (await client.callTool({
+        name: "search_passages",
+        arguments: { query: "target", paperless_filters: { fields: ["content"] } },
+      })) as CallToolResult;
+      assert.ok(
+        result.isError,
+        "content alone yields a passage with no id and no title; it must be refused"
+      );
+      const text = JSON.stringify(parseToolText(result));
+      assert.match(text, /id/, "the error must name the missing id: " + text);
+      assert.match(text, /title/, "the error must name the missing title: " + text);
+      assert.equal(getDocumentsQueries.length, 0);
+    });
+  });
+
+  test("accepts a fields filter carrying content, id and title, and sends it", async () => {
+    // The complement of the two refusals. A guard that rejects every `fields`
+    // selection would satisfy both tests above while breaking the documented
+    // feature, so the permitted case is pinned too -- and pinned by asserting
+    // the filter REACHES the query string, not merely that no error was raised.
+    const hit = createDocument({
+      id: 7,
+      title: "Hayes",
+      content: `${"j".repeat(300)} target ${"j".repeat(300)}`,
+      __search_hit__: { score: 1, highlights: "", note_highlights: "", rank: 1 },
+    });
+    const { api, getDocumentsQueries } = createSearchApi(hit);
+    await withDocumentClient(api, async (client) => {
+      const result = (await client.callTool({
+        name: "search_passages",
+        arguments: {
+          query: "target",
+          paperless_filters: { fields: ["id", "title", "content"] },
+        },
+      })) as CallToolResult;
+      assert.ok(!result.isError, parseToolText(result)?.error);
+      assert.equal(getDocumentsQueries.length, 1);
+      assert.match(
+        getDocumentsQueries[0],
+        /fields=/,
+        "the accepted fields filter never reached the query string: " + getDocumentsQueries[0]
+      );
+      const parsed = parseToolText(result);
+      assert.equal(parsed.passages.length, 1);
+      assert.equal(parsed.passages[0].id, 7, "the passage must carry its document id");
+      assert.equal(parsed.passages[0].title, "Hayes", "the passage must carry its title");
+    });
+  });
 });

@@ -18,6 +18,15 @@ export interface EnhancedDocument
   document_type: NamedItem | null;
   tags: NamedItem[];
   custom_fields: CustomField[];
+  /**
+   * Length of the document's stored text, in characters.
+   *
+   * Present only when the response carried content and the enhancer stripped
+   * it -- i.e. `get_document`. List and query responses never fetch content,
+   * so they omit this field rather than reporting 0, which would be a lie a
+   * caller could act on. Absent means "not fetched", never "empty".
+   */
+  content_length?: number;
 }
 
 export async function convertDocsWithNames(
@@ -101,7 +110,17 @@ async function enhanceDocumentsArray(
   return documents
     .map((doc) => {
       const { content, ...docWithoutContent } = doc;
-      return docWithoutContent;
+      // Content is deliberately excluded (the whole point of the enhancer),
+      // but its size is metadata callers need to plan bounded reads, so it
+      // survives the strip as content_length. The detail endpoint includes
+      // content, so it always carries the field; list responses omit content
+      // entirely and therefore omit content_length too, rather than claiming
+      // a length of zero for a document that was simply not fetched.
+      const contentLength =
+        typeof content === "string" ? content.length : undefined;
+      return contentLength === undefined
+        ? docWithoutContent
+        : { ...docWithoutContent, content_length: contentLength };
     })
     .map((doc) => ({
       ...doc,

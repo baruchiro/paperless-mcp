@@ -458,6 +458,72 @@ test("a query whose own first character expands still finds the hit", () => {
   );
 });
 
+test("a word ending in final sigma is found, not silently missed", () => {
+  // Greek capital sigma LOWERCASES to final sigma at a word end and to medial
+  // sigma everywhere else, because SpecialCasing.txt carries a word-final
+  // lookahead. Folding a document one character at a time throws that lookahead
+  // away, so a stored "\u039A\u039F\u03A3\u039C\u039F\u03A3" always folded to
+  // medial sigma -- while a query typed the way the word actually appears ends
+  // in FINAL sigma (\u03C2), which is already lowercase and therefore unmoved
+  // by lowercasing. The two folded forms disagreed and indexOf returned -1.
+  //
+  // The failure mode is the dangerous one: a silent FALSE NEGATIVE. The caller
+  // is told the word is not in the document, which is indistinguishable from
+  // the word genuinely not being in the document.
+  //
+  // This lives here rather than in the folding unit tests because the defect is
+  // only visible at this layer -- the unit-level fold can be "correct" and the
+  // passage still falls back to the document head.
+  const prefix = "x".repeat(1000);
+  const full = prefix + " \u039A\u039F\u03A3\u039C\u039F\u03A3 " + "y".repeat(300);
+  const term = "\u03BA\u03BF\u03C3\u03BC\u03BF\u03C2";
+
+  // Fixture worthlessness guard, mirroring the \u0130 test below: if the term
+  // does not actually end in final sigma, this test proves nothing.
+  assert.strictEqual(
+    term.codePointAt(term.length - 1),
+    0x03c2,
+    "fixture is worthless if the term does not end in FINAL sigma (U+03C2)"
+  );
+  assert.strictEqual(
+    full.codePointAt(prefix.length + 1 + 5),
+    0x03a3,
+    "fixture is worthless if the stored form does not carry CAPITAL sigma (U+03A3)"
+  );
+
+  const result = buildSearchPassage(doc(full), [term], 200);
+
+  assertPassageIsSelfConsistent(result, full, "final-sigma term");
+
+  // Assert the quantity the defect MOVED, not a property it preserves.
+  // Containment alone is invariant under a one-character displacement and under
+  // a wrong centring (see falsifier form 35), so it cannot see this class on its
+  // own. The centred-window positions are what the fix is actually responsible
+  // for.
+  const word = "\u039A\u039F\u03A3\u039C\u039F\u03A3";
+  assert.ok(
+    result.passage.includes(word),
+    "the window missed a final-sigma word; it fell back to the document head. offset=" +
+      result.offset +
+      " passage starts: " +
+      JSON.stringify(result.passage.slice(0, 40))
+  );
+  assert.strictEqual(
+    result.passage.length,
+    200,
+    "a fitting anchor must not change the returned length"
+  );
+  assert.ok(
+    result.offset > 500,
+    "the window opened at the document head instead of around the hit: offset=" + result.offset
+  );
+  assert.strictEqual(
+    result.offset + result.passage.indexOf(word),
+    prefix.length + 1,
+    "the word must sit at its true position in the ORIGINAL string, not in a folded copy"
+  );
+});
+
 test("a fitting anchor does not push the passage past the requested window", () => {
   // A 150-char phrase fits inside window=200. Centring naively at 1000 and then
   // widening right to contain it returned 250 chars -- a caller who asked for

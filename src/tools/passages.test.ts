@@ -493,3 +493,116 @@ test("an anchor longer than the window is still returned whole", () => {
   assert.ok(result.passage.includes(phrase), "an over-long anchor was truncated");
   assert.ok(result.passage.length > 200, "this case is expected to exceed the window");
 });
+
+test("the window's right edge stops at the end of the match, not at the needle's length", () => {
+  // DEFECT PINNED: anchorLength was set from `needle.length` at all three anchor
+  // sites. That is the length of the string we SEARCHED FOR, which is not the
+  // length of the text we MATCHED whenever the two spell the same word in
+  // different forms.
+  //
+  // Measured instance: a needle of "i\u0307stanbul" (9 code units, decomposed) is
+  // the folded form of the stored "\u0130STANBUL" (8 code units). The extra unit
+  // pushed the window one character past the token, and the passage came back
+  // "\u0130STANBUL " with a trailing space that is not part of the hit -- while
+  // the containment assertion still passed, because the passage DID contain the
+  // phrase. Only the exact span exposes it.
+  //
+  // Why it matters beyond one character: the window contract is what bounds a
+  // caller's context. An anchor measured from the wrong string misplaces the
+  // centre for every decomposed-vs-composed pair, and the error is silent.
+  const token = "\u0130STANBUL";
+  const needle = "i\u0307stanbul";
+  assert.ok(
+    needle.length !== token.length,
+    "fixture is worthless unless the needle and the token differ in length"
+  );
+
+  const full = "x".repeat(400) + token + "y".repeat(400);
+  const result = buildSearchPassage(doc(full), [needle], 200);
+
+  assertPassageIsSelfConsistent(result, full, "composed token, decomposed needle");
+
+  // The passage must contain the token, and the character immediately after the
+  // token must be the filler -- never a fragment of the match itself.
+  const tokenAt = result.passage.indexOf(token);
+  assert.ok(tokenAt >= 0, "the window did not contain the token");
+  const after = result.passage[tokenAt + token.length];
+  assert.notEqual(
+    after,
+    undefined,
+    "the window ends exactly at the token; it must be widened to the requested size"
+  );
+  assert.equal(after, "y", "the window over-ran the match into the following text");
+});
+
+test("a match ending mid-expansion yields a non-empty span", () => {
+  // The end is derived from the last ORIGINAL code point the match touched. A
+  // naive `originalIndex[at + foldedNeedle.length]` would read the index of the
+  // code unit AFTER the match, which for a match ending on the first of two
+  // folded units is the same original position -- reporting a zero-length span
+  // and collapsing the window to the bare start.
+  const token = "\u0130";
+  const full = "x".repeat(300) + token + "y".repeat(300);
+
+  const result = buildSearchPassage(doc(full), ["i"], 200);
+
+  assertPassageIsSelfConsistent(result, full, "single-character expansion");
+  assert.ok(result.passage.includes(token), "the window missed a matching code point");
+});
+
+test("centres the window on the first verbatim term occurrence when no highlight resolves", () => {
+  // The #158 contract, stated plainly: with no server highlight to anchor on,
+  // the window centres on where the caller's term actually occurs in the stored
+  // content -- not on the document head, and not on whichever query word happens
+  // to be shortest.
+  const term = "wrathful deity";
+  const full = "x".repeat(1500) + term + "y".repeat(1500);
+  const expectedStart = full.indexOf(term);
+
+  const result = buildSearchPassage(doc(full), [term], 400);
+
+  assertPassageIsSelfConsistent(result, full, "no highlight");
+  assert.ok(result.passage.includes(term), "the window did not contain the term");
+
+  // Centred means the term sits near the middle of the passage. Allow the
+  // documented floor() off-by-one and the anchor-width adjustment, nothing more.
+  const termAt = result.passage.indexOf(term);
+  const slack = Math.abs(termAt - Math.floor((400 - Math.min(term.length, 400)) / 2));
+  assert.ok(
+    slack <= 1,
+    `window is not centred on the term: term at ${termAt} in a ${result.passage.length}-char passage (slack ${slack})`
+  );
+  assert.ok(
+    result.offset > 0,
+    "offset fell back to the document head despite a resolvable verbatim term"
+  );
+  assert.ok(
+    Math.abs(result.offset - expectedStart) < 400,
+    `offset ${result.offset} is nowhere near the term at ${expectedStart}`
+  );
+});
+
+test("the fallback prefers the LONGEST query term, not query order", () => {
+  // This pins the actual documented contract, which is NOT "the first term in
+  // the query". Query order is the wrong axis: a query like "the practice of a
+  // wrathful deity" would anchor on "the" at character 3 of any document that
+  // begins with an article, and the window would have nothing to do with what
+  // the caller searched for.
+  //
+  // Length is the cheap correct proxy for the most distinctive term. Here the
+  // shorter term appears FIRST in the document and the longer term appears
+  // later, so the two policies give opposite answers and this test can tell
+  // them apart.
+  const shorter = "the";
+  const longer = "wrathful";
+  const full =
+    "x".repeat(50) + shorter + "y".repeat(500) + longer + "z".repeat(1000);
+
+  const result = buildSearchPassage(doc(full), [shorter, longer], 300);
+
+  assertPassageIsSelfConsistent(result, full, "longest term wins");
+  assert.ok(
+    result.passage.includes(longer),
+    "the window anchored on the earlier-but-shorter term"
+  );
+});

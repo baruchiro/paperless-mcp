@@ -68,6 +68,39 @@ function indexOfIgnoreCase(haystack: string, needle: string): number {
   return mapped === undefined ? -1 : mapped;
 }
 
+/**
+ * Case-insensitive search that returns the ORIGINAL span the match occupies.
+ *
+ * `indexOfIgnoreCase` answers "where does it start"; the window arithmetic needs
+ * "where does it start AND end". Those differ whenever the needle and the stored
+ * text spell the same word in different forms: a needle of "i\u0307stanbul"
+ * (decomposed) is 9 code units, while the stored "\u0130STANBUL" is 8. Anchoring
+ * on needle.length therefore overstates the match by one and slides the right
+ * edge of the window past the token it exists to contain -- measured: the slice
+ * came back "\u0130STANBUL " with a trailing space that is not part of the hit.
+ *
+ * The end is taken from the last ORIGINAL code point the match touched, not from
+ * the code unit after it, because a match can end mid-expansion: a needle of "i"
+ * against a stored "\u0130" matches the first of two folded units, and stopping
+ * at the following unit's original index would report a zero-length span.
+ */
+function matchSpanIgnoreCase(
+  haystack: string,
+  needle: string
+): { start: number; end: number } | null {
+  if (!needle) return null;
+  const { folded, originalIndex } = foldWithIndexMap(haystack);
+  const foldedNeedle = foldWithIndexMap(needle).folded;
+  const at = folded.indexOf(foldedNeedle);
+  if (at < 0) return null;
+  const start = originalIndex[at];
+  const lastOriginal = originalIndex[at + foldedNeedle.length - 1];
+  if (start === undefined || lastOriginal === undefined) return null;
+  const codePoint = haystack.codePointAt(lastOriginal);
+  const width = codePoint === undefined ? 1 : String.fromCodePoint(codePoint).length;
+  return { start, end: Math.min(lastOriginal + width, haystack.length) };
+}
+
 export function buildSearchPassage(
   doc: Pick<Document, "id" | "title" | "content">,
   terms: string[],
@@ -113,36 +146,35 @@ export function buildSearchPassage(
     // stemmed match that appears in no verbatim form at all.
     const whole = decodeHighlightText(searchHit.highlights);
     if (whole.length >= 4) {
-      const idx = indexOfIgnoreCase(full, whole);
-      if (idx >= 0) {
-        center = idx;
-        anchorLength = whole.length;
+      const span = matchSpanIgnoreCase(full, whole);
+      if (span) {
+        center = span.start;
+        anchorLength = span.end - span.start;
       }
     }
     if (center < 0) {
       for (const phrase of extractHighlightPhrases(searchHit.highlights)) {
-        const idx = indexOfIgnoreCase(full, phrase);
-        if (idx >= 0) {
-          center = idx;
-          anchorLength = phrase.length;
+        const span = matchSpanIgnoreCase(full, phrase);
+        if (span) {
+          center = span.start;
+          anchorLength = span.end - span.start;
           break;
         }
       }
     }
   }
   if (center < 0) {
-    // The FALLBACK walks terms LONGEST-FIRST, matching buildPassage in
-    // search.ts. Walking query order here meant "the practice of a wrathful
-    // deity with a lion head" anchored on "the" at character 3 whenever the
-    // server's highlight did not resolve -- and because the highlight usually
-    // DOES resolve on this path, the two tools silently disagreed about where
-    // a window belongs while the README described them as mirror images.
+    // The FALLBACK walks terms LONGEST-FIRST. Walking query order anchored
+    // "the practice of a wrathful deity with a lion head" on "the" at character
+    // 3 whenever the server's highlight did not resolve -- the window then had
+    // nothing to do with what the caller searched for. Length is the cheap
+    // correct proxy for the most distinctive term.
     // Length is the cheap correct proxy for the most distinctive term.
     for (const term of [...terms].sort((a, b) => b.length - a.length)) {
-      const idx = indexOfIgnoreCase(full, term);
-      if (idx >= 0) {
-        center = idx;
-        anchorLength = term.length;
+      const span = matchSpanIgnoreCase(full, term);
+      if (span) {
+        center = span.start;
+        anchorLength = span.end - span.start;
         break;
       }
     }
@@ -157,13 +189,12 @@ export function buildSearchPassage(
   start = Math.max(0, Math.min(start, resolved));
   start = Math.max(0, Math.min(start, full.length - Math.min(window, full.length)));
   // The end is widened only when doing so is required to CONTAIN the phrase it
-  // is anchoring on, exactly as buildPassage in search.ts does. A window that
-  // stops one character short of the match it was centred for is the containment
-  // defect this builder exists to avoid, and with an anchor longer than the
-  // requested window the plain start-plus-window slice produces precisely that,
+  // is anchoring on. A window that stops one character short of the match it was
+  // centred for is the containment defect this builder exists to avoid, and with
+  // an anchor longer than the requested window the plain start-plus-window slice
+  // produces precisely that,
   // while the returned highlights field still quotes the full phrase. The two
-  // functions are documented as mirror images, so the widening has to exist in
-  // both or the mirror lies.
+  // the returned `highlights` field still quotes the full phrase.
   const anchorEnd = resolved + anchorLength;
   // An anchor longer than the window cannot fit; it is returned whole, which is
   // the deliberate overflow documented above. Anything that fits must not grow

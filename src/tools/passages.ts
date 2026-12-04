@@ -45,13 +45,12 @@ export function buildSearchPassage(
   // word variants the stored text does not contain verbatim, and the first
   // query term can occur anywhere in the document, so anchoring on either
   // risks cutting a window that does not contain the actual hit.
-  // Offsets must index the ORIGINAL string. `toLowerCase()` is not
-  // length-preserving -- "\u0130".toLowerCase() is two code points -- so a
-  // position found in the lowered copy can point past the real match: with 300
-  // \u0130 before the term, the lowered copy is 300 chars longer and the
-  // returned window missed the term entirely. The lowered copy is still built,
-  // but only to DECIDE what to look for; every indexOf runs on `full`.
-  const lowerFull = full.toLowerCase();
+  // Every position below comes from `matchSpanIgnoreCase`, which folds through
+  // `utils/caseFolding` and translates the match back onto `full` — so `center`
+  // is always an offset into the ORIGINAL string, never into a folded copy.
+  // Plain `toLowerCase()` cannot serve here: it is a case MAPPING, not a case
+  // fold, and it is not length-preserving, so an offset computed in the lowered
+  // copy drifts past the real match.
   let center = -1;
   let anchorLength = 0;
   if (searchHit?.highlights) {

@@ -43,7 +43,7 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { foldForSearch, indexOfIgnoreCase, matchSpanIgnoreCase } from "./caseFolding";
+import { foldForSearch, indexOfIgnoreCase, matchSpanIgnoreCase } from "./utils/caseFolding";
 
 /** Greek "ODYSSEUS" in uppercase; its last letter is word-final capital sigma. */
 const ODYSSEUS_UPPER = "\u039F\u0394\u03A5\u03A3\u03A3\u0395\u03A5\u03A3";

@@ -315,6 +315,14 @@ describe("search_passages", () => {
         "custom_field_query was not accepted: " + parseToolText(result)?.error
       );
       assert.equal(getDocumentsQueries.length, 1);
+      // Asserting only "no error + a request happened" would pass whether or not
+      // the filter is carried -- the request goes out either way. The property
+      // that matters is that it REACHES the query string.
+      assert.match(
+        getDocumentsQueries[0],
+        /custom_field_query/,
+        "custom_field_query was accepted but never sent: " + getDocumentsQueries[0]
+      );
     });
   });
 });

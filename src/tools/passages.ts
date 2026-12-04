@@ -116,8 +116,11 @@ export function decodeHighlightText(highlights: string): string {
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
-    .replace(/&#(\d+);/g, (_, d) => String.fromCharCode(Number(d)))
-    .replace(/&#[xX]([0-9a-fA-F]+);/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
+    // fromCodePoint, not fromCharCode: the latter takes UTF-16 code UNITS, so
+    // any astral-plane reference (above U+FFFF -- emoji, most rare CJK) decodes
+    // to nothing at all. Verified: &#x1F600; returned "" under fromCharCode.
+    .replace(/&#[xX]([0-9a-fA-F]+);/g, (_, h) => String.fromCodePoint(parseInt(h, 16)))
     .replace(/&apos;/g, String.fromCharCode(39))
     .replace(/&nbsp;/g, " ")
     .replace(/&amp;/g, "&")

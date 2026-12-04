@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   buildSearchPassage,
+  decodeHighlightText,
   extractHighlightPhrases,
   extractSearchTerms,
 } from "./passages";
@@ -313,5 +314,54 @@ test("a highlight longer than half the window is still contained entirely", () =
       ", the phrase needs " +
       phrase.length +
       " chars. buildPassage in search.ts widens for exactly this case; buildSearchPassage does not."
+  );
+});
+
+// A character reference above U+FFFF needs String.fromCodePoint, not
+// fromCharCode: the latter takes UTF-16 code UNITS, so an astral codepoint
+// (emoji, most rare CJK ext blocks) decodes to an empty string. The phrase then
+// never matches the stored text, the anchor falls through to the document head,
+// and the caller is handed a window that does not contain the passage the
+// highlights quote -- the same silent failure the apostrophe defect produced,
+// reached by a different character.
+//
+// Measured before the fix: both &#x1F600; and &#128512; decoded to "".
+test("an astral-plane character reference decodes to the real character", () => {
+  const grin = String.fromCodePoint(0x1f600); // 😀, well above U+FFFF
+
+  assert.equal(
+    decodeHighlightText("&#x1F600;"),
+    grin,
+    "hex reference above U+FFFF did not decode; fromCharCode truncates at the surrogate pair"
+  );
+  assert.equal(
+    decodeHighlightText("&#128512;"),
+    grin,
+    "decimal reference above U+FFFF did not decode"
+  );
+  // A BMP character must keep working -- the fix must not break the common case.
+  assert.equal(decodeHighlightText("&#x27;"), APOS);
+  assert.equal(decodeHighlightText("&#233;"), String.fromCodePoint(0xe9));
+});
+
+test("an astral-plane highlight anchors the window on the real character", () => {
+  const grin = String.fromCodePoint(0x1f600);
+  const phrase = "the lama smiled " + grin + " and said nothing";
+  const full =
+    "Filler that precedes the hit and has nothing to do with it. ".repeat(20) +
+    phrase +
+    " Trailing filler after the hit.".repeat(20);
+  const hit = full.indexOf(phrase);
+  assert.ok(hit > 0, "fixture is wrong: the phrase must not sit at the head");
+
+  const result = buildSearchPassage(doc(full), ["lama"], 200, {
+    score: 1,
+    highlights: "<em>the lama smiled &#x1F600; and said nothing</em>",
+  });
+
+  assertPassageIsSelfConsistent(result, full, "astral highlight");
+  assert.ok(
+    result.offset <= hit && hit + phrase.length <= result.offset + result.passage.length,
+    "the window did not cover the phrase: the astral reference never decoded, so the anchor missed"
   );
 });
